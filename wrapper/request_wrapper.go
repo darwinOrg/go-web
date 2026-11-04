@@ -276,12 +276,17 @@ func jsonDgContext(ctx *dgctx.DgContext) []byte {
 }
 
 func AppendRequestApi[T any, V any](rh *RequestHolder[T, V], method string) {
-	RequestApis = append(RequestApis, &RequestApi{
+	api := &RequestApi{
 		Method:         method,
 		BasePath:       rh.BasePath(),
 		RelativePath:   rh.RelativePath,
 		Remark:         rh.Remark,
 		RequestObject:  new(T),
 		ResponseObject: new(V),
-	})
+	}
+	RequestApis = append(RequestApis, api)
+
+	if EnableAiToolExport {
+		exportAiTool(api)
+	}
 }
