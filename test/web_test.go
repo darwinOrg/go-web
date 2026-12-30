@@ -84,7 +84,7 @@ func TestSSE(t *testing.T) {
 			go func() {
 				defer close(messageChan)
 				for i := 0; i < 100; i++ {
-					wrapper.SseMessage(messageChan, "data", fmt.Sprintf(`{"key%d":%d}`, i, i))
+					wrapper.SseMessage(c, messageChan, "data", fmt.Sprintf(`{"key%d":%d}`, i, i))
 					time.Sleep(time.Second)
 				}
 			}()
@@ -103,7 +103,7 @@ func TestSSEClient(t *testing.T) {
 		panic(err)
 	}
 
-	_ = dghttp.HandleSseData(resp, func(data string) {
+	dghttp.HandleSseData(resp, func(data string) {
 		dglogger.Info(ctx, data)
 	})
 }

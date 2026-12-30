@@ -3,6 +3,7 @@ package wrapper
 import (
 	"encoding/json"
 	"log"
+	"maps"
 	"os"
 	"reflect"
 	"regexp"
@@ -165,25 +166,51 @@ func buildObjectSchema(obj any, depth int) map[string]any {
 	if t == nil || t.Kind() != reflect.Struct || t == timeType {
 		return nil
 	}
-	return structSchema(t, depth)
+	return structSchema(t, depth, map[reflect.Type]bool{})
 }
 
-func structSchema(t reflect.Type, depth int) map[string]any {
+// structSchema 构建结构体 schema；visiting 记录递归路径上的类型，防止自引用无限递归。
+func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool) map[string]any {
 	properties := map[string]any{}
 	var required []string
 
+	visiting[t] = true
+	defer delete(visiting, t)
+
 	for i := 0; i < t.NumField(); i++ {
 		field := t.Field(i)
+
+		// 匿名嵌入的结构体字段展平到当前层，required 一并合并。
+		// 需在 IsExported 判断前处理：嵌入类型本身可能未导出，但其导出字段会被 JSON 提升。
+		ft := field.Type
+		for ft.Kind() == reflect.Ptr {
+			ft = ft.Elem()
+		}
+		if field.Anonymous && ft.Kind() == reflect.Struct && ft != timeType {
+			if !visiting[ft] && depth > 0 {
+				embed := structSchema(ft, depth, visiting)
+				maps.Copy(properties, embed["properties"].(map[string]any))
+				if req, ok := embed["required"].([]string); ok {
+					required = append(required, req...)
+				}
+			}
+			continue
+		}
+
 		if !field.IsExported() {
 			continue
 		}
+
 		name := fieldName(field)
 		if name == "" || name == "-" {
 			continue
 		}
-		prop := fieldSchema(field.Type, depth)
+		prop := fieldSchema(field.Type, depth, visiting)
 		if remark := field.Tag.Get("remark"); remark != "" {
 			prop["description"] = remark
+		}
+		if title := field.Tag.Get("title"); title != "" {
+			prop["title"] = title
 		}
 		properties[name] = prop
 		if binding := field.Tag.Get("binding"); strings.Contains(binding, "required") {
@@ -208,7 +235,7 @@ func fieldName(field reflect.StructField) string {
 	return field.Name
 }
 
-func fieldSchema(t reflect.Type, depth int) map[string]any {
+func fieldSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool) map[string]any {
 	if depth <= 0 {
 		return map[string]any{"type": "object"}
 	}
@@ -229,10 +256,15 @@ func fieldSchema(t reflect.Type, depth int) map[string]any {
 	case reflect.Float32, reflect.Float64:
 		return map[string]any{"type": "number"}
 	case reflect.Slice, reflect.Array:
-		return map[string]any{"type": "array", "items": fieldSchema(t.Elem(), depth-1)}
+		return map[string]any{"type": "array", "items": fieldSchema(t.Elem(), depth-1, visiting)}
+	case reflect.Map:
+		return map[string]any{"type": "object", "additionalProperties": fieldSchema(t.Elem(), depth-1, visiting)}
 	case reflect.Struct:
-		return structSchema(t, depth-1)
-	default: // map 等：不展开，留空对象
+		if visiting[t] { // 自引用：停止递归，留空对象
+			return map[string]any{"type": "object"}
+		}
+		return structSchema(t, depth-1, visiting)
+	default:
 		return map[string]any{"type": "object"}
 	}
 }

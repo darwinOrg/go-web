@@ -3,6 +3,7 @@ package wrapper
 import (
 	"encoding/json"
 	"testing"
+	"time"
 )
 
 type aiInnerReq struct {
@@ -116,5 +117,57 @@ func TestExportAiToolGet(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("missing required query param name, params: %v", params)
+	}
+}
+
+type aiEmbedded struct {
+	Token string `json:"token" binding:"required" remark:"令牌" title:"Token"`
+}
+
+type aiSelfRef struct {
+	Name    string         `json:"name"`
+	Next    *aiSelfRef     `json:"next"`
+	Meta    map[string]int `json:"meta"`
+	At      time.Time      `json:"at"`
+	private int
+}
+
+type aiEnhancedReq struct {
+	aiEmbedded
+	Code string `form:"code" json:"codeJson" remark:"编码"`
+}
+
+func TestBuildObjectSchemaEnhancements(t *testing.T) {
+	schema := buildObjectSchema(&aiEnhancedReq{}, 3)
+	props := schema["properties"].(map[string]any)
+
+	// 匿名嵌入展平，required 合并
+	token, ok := props["token"].(map[string]any)
+	if !ok || token["type"] != "string" || token["description"] != "令牌" || token["title"] != "Token" {
+		t.Errorf("embedded token schema wrong: %v", props["token"])
+	}
+	if required, _ := schema["required"].([]string); len(required) != 1 || required[0] != "token" {
+		t.Errorf("embedded required not merged: %v", schema["required"])
+	}
+	// form tag 优先于 json tag
+	if _, ok := props["code"]; !ok {
+		t.Errorf("form tag should win over json tag: %v", props)
+	}
+
+	self := buildObjectSchema(&aiSelfRef{}, 3)
+	sp := self["properties"].(map[string]any)
+	if next, ok := sp["next"].(map[string]any); !ok || next["type"] != "object" {
+		t.Errorf("self reference should stop recursion: %v", sp["next"])
+	}
+	if meta, ok := sp["meta"].(map[string]any); !ok || meta["type"] != "object" {
+		t.Errorf("map schema wrong: %v", sp["meta"])
+	} else if ap, ok := meta["additionalProperties"].(map[string]any); !ok || ap["type"] != "integer" {
+		t.Errorf("map additionalProperties wrong: %v", meta)
+	}
+	if at, ok := sp["at"].(map[string]any); !ok || at["format"] != "date-time" {
+		t.Errorf("time.Time schema wrong: %v", sp["at"])
+	}
+	if _, ok := sp["private"]; ok {
+		t.Errorf("unexported field should be skipped")
 	}
 }
