@@ -14,8 +14,8 @@ github.com/cloudwego/base64x v0.1.7 h1:NppS+Fgzg5ovhn4NkUXaDT3x9jldgH5ToMCqzBSi2
 github.com/cloudwego/base64x v0.1.7/go.mod h1:Cu1PV9zfrSf7ET2tIbWbbEy7jO7HHJ13q4X2SQ8aWYg=
 github.com/darwinOrg/go-common v0.2.41 h1:Ptn2O7g96aQs0hbij8MjU2eNlqpEvc4kDr8L36x1UUg=
 github.com/darwinOrg/go-common v0.2.41/go.mod h1:pItL/4ZV0bU64N2qD9ACpvDlYjeomAbheIzPXKqbb88=
-github.com/darwinOrg/go-httpclient v0.2.0 h1:UqP5kcLipn6FFr38vk/ef7rSWIZnHUwUkzPbSsn+H9o=
-github.com/darwinOrg/go-httpclient v0.2.0/go.mod h1:WmTuJN0uqNpFgXK3HFoU86sf1nr+qSlDMQ2QIOqaqdg=
+github.com/darwinOrg/go-httpclient v0.2.4 h1:k0Bq32NfW62Bu3nLMu1vGGMWWLLqmZelJJE0UIWPW3Y=
+github.com/darwinOrg/go-httpclient v0.2.4/go.mod h1:WmTuJN0uqNpFgXK3HFoU86sf1nr+qSlDMQ2QIOqaqdg=
 github.com/darwinOrg/go-logger v0.0.25 h1:UId9pu612VTxrLhsFhPTeZ2nZmRKq9jltrpdK4/v3Og=
 github.com/darwinOrg/go-logger v0.0.25/go.mod h1:RqYAT6Zln6uzU86wid/5SYj/Xaz93kmY4tAQVaS7gVQ=
 github.com/darwinOrg/go-monitor v0.0.13 h1:n4RGgvJY5cbYr1l2NaWixbDtLq3jr6QHGKOds0++0Ls=

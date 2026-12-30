@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/darwinOrg/go-common v0.2.41
-	github.com/darwinOrg/go-httpclient v0.2.0
+	github.com/darwinOrg/go-httpclient v0.2.4
 	github.com/darwinOrg/go-logger v0.0.25
 	github.com/darwinOrg/go-monitor v0.0.13
 	github.com/darwinOrg/go-validator-ext v0.0.12

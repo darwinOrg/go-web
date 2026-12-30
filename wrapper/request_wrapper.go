@@ -75,11 +75,11 @@ type RequestHolder[T any, V any] struct {
 	AllowRoles       []string
 	AllowProducts    []int
 	NeedPermissions  []string
-	BizHandler       HandlerFunc[T, V]
 	LogLevel         LogLevel
 	NotLogSQL        bool
 	EnableTracer     bool
 	SlowThreshold    time.Duration
+	BizHandler       HandlerFunc[T, V]
 }
 
 type EmptyRequest struct{}
