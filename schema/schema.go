@@ -17,9 +17,9 @@ const DefaultDepth = 8
 type TagPriority int
 
 const (
-	// TagFormFirst 用于 query / form 绑定：form > json > 字段名（首字母小写）。
+	// TagFormFirst 用于 query / form 绑定：form > json > 字段名。
 	TagFormFirst TagPriority = iota
-	// TagJsonOnly 用于 JSON body 与响应：json > 字段名（首字母小写）。
+	// TagJsonOnly 用于 JSON body 与响应：json > 字段名。
 	TagJsonOnly
 )
 
@@ -224,8 +224,8 @@ func embeddedFieldTagState(field reflect.StructField, priority TagPriority) (tag
 	return false, false
 }
 
-// fieldName 按当前绑定方式的 tag 优先级解析字段名，无 tag 时回落到字段名（首字母小写）；
-// 返回空字符串表示该字段应被忽略（与 encoding/json 的 "-" 语义一致）。
+// fieldName 按当前绑定方式的 tag 优先级解析字段名，无 tag 时回落到原始字段名（与 encoding/json
+// 及 gin 的 form 绑定一致，不做大小写转换）；返回空字符串表示该字段应被忽略（与 "-" 语义一致）。
 func fieldName(field reflect.StructField, priority TagPriority) string {
 	for _, tag := range fieldTags(priority) {
 		v := field.Tag.Get(tag)
@@ -243,8 +243,5 @@ func fieldName(field reflect.StructField, priority TagPriority) string {
 			return parts[0]
 		}
 	}
-	if len(field.Name) == 1 {
-		return strings.ToLower(field.Name)
-	}
-	return strings.ToLower(field.Name[:1]) + field.Name[1:]
+	return field.Name
 }

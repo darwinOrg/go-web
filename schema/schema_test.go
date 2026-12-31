@@ -58,12 +58,15 @@ func TestBuildObjectSchema(t *testing.T) {
 	if _, ok := props["Hidden"]; ok {
 		t.Errorf("json:\"-\" field should be skipped: %v", props)
 	}
-	// 空 json tag 名与无 tag 字段均回落到首字母小写的字段名
-	if _, ok := props["omitTag"]; !ok {
+	// 空 json tag 名与无 tag 字段均回落到原始字段名（与 encoding/json 一致，不做大小写转换）
+	if _, ok := props["OmitTag"]; !ok {
 		t.Errorf("empty json tag name should fall back to field name: %v", props)
 	}
-	if _, ok := props["noTag"]; !ok {
-		t.Errorf("untagged field should use lower camel name: %v", props)
+	if _, ok := props["NoTag"]; !ok {
+		t.Errorf("untagged field should use the raw field name: %v", props)
+	}
+	if _, ok := props["noTag"]; ok {
+		t.Errorf("untagged field name should not be lowercased: %v", props)
 	}
 	if tags, ok := props["tags"].(map[string]any); !ok || tags["type"] != "array" {
 		t.Errorf("slice schema wrong: %v", props["tags"])
