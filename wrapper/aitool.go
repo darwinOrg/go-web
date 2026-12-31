@@ -15,7 +15,7 @@ import (
 
 // AiTool 描述一个导出给大模型调用的接口工具。
 type AiTool struct {
-	Name        string // 工具名，取自 RequestApi.AiToolName
+	Name        string // 工具名，取自 RequestApi.AiTool.Name
 	Description string // 接口备注(RequestHolder.Remark)
 	Method      string
 	Path        string          // 完整路径，gin 风格参数(:id)已转为 OpenAPI 风格({id})
@@ -36,7 +36,7 @@ var (
 	aiToolMu sync.RWMutex
 
 	// ExportedAiTools 已导出的 AI 工具列表，外部可直接读取。
-	// 由 AiToolName 非空的接口自动维护，写入采用 copy-on-write；
+	// 由 AiTool 非 nil 且 Name 非空的接口自动维护，写入采用 copy-on-write；
 	// 并发读取建议使用 GetOpenApiSchema（内部加锁）或自行同步。
 	ExportedAiTools []*AiTool
 )
@@ -110,8 +110,12 @@ func exportAiTool(api *RequestApi) {
 	if api == nil {
 		return
 	}
-	// 工具名即导出开关：未指定名称的接口不导出。
-	baseName := strings.TrimSpace(api.AiToolName)
+	// 配置即导出开关：未配置或未填名称的接口不导出。
+	cfg := cloneAiToolConfig(api.AiTool)
+	if cfg == nil {
+		return
+	}
+	baseName := strings.TrimSpace(cfg.Name)
 	if baseName == "" {
 		return
 	}
@@ -138,7 +142,7 @@ func exportAiTool(api *RequestApi) {
 
 	// 只读声明用 OpenAPI 扩展字段承载（OpenAPI 3 没有 operation 级 readOnly）。
 	// 未声明时**不写**该字段，保证既有导出文档字节不变。
-	readOnly := cloneBoolPtr(api.AiToolReadOnly)
+	readOnly := cfg.ReadOnly
 	if readOnly != nil {
 		operation["x-readOnly"] = *readOnly
 	}
@@ -350,6 +354,19 @@ func cloneBoolPtr(p *bool) *bool {
 	}
 	v := *p
 	return &v
+}
+
+// cloneAiToolConfig 深拷贝 AI 工具配置，避免与调用方共享同一个结构体或指针：
+// 业务方常把一份配置复用到多个接口，或注册后再改自己的变量，
+// 这些都不应影响已登记的 RequestApi 与已导出的工具。
+// nil 原样返回，表示"不导出"。
+func cloneAiToolConfig(cfg *AiToolConfig) *AiToolConfig {
+	if cfg == nil {
+		return nil
+	}
+	copied := *cfg
+	copied.ReadOnly = cloneBoolPtr(cfg.ReadOnly)
+	return &copied
 }
 
 // ---- path helpers ----
