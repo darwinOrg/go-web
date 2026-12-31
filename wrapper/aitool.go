@@ -2,6 +2,7 @@ package wrapper
 
 import (
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -74,7 +75,7 @@ func exportAiTool(api *RequestApi) {
 
 	fullPath := joinApiPath(api.BasePath, api.RelativePath)
 	openApiPath := ginPathToOpenApi(fullPath)
-	name := toolName(api.Method, fullPath)
+	name := uniqueToolName(toolName(api.Method, fullPath), api.Method, openApiPath)
 	objectSchema := schema.BuildObjectSchema(api.RequestObject, schema.DefaultDepth)
 
 	operation := map[string]any{
@@ -84,6 +85,9 @@ func exportAiTool(api *RequestApi) {
 			"200": responseObj(api.ResponseObject),
 		},
 	}
+
+	// OpenAPI 3 要求路径模板中的每个参数都必须声明；path 参数在前，query 参数在后。
+	parameters := pathParameters(openApiPath)
 	if objectSchema != nil {
 		if isBodyMethod(api.Method) {
 			operation["requestBody"] = map[string]any{
@@ -91,8 +95,11 @@ func exportAiTool(api *RequestApi) {
 				"content":  map[string]any{"application/json": map[string]any{"schema": objectSchema}},
 			}
 		} else {
-			operation["parameters"] = parametersFromSchema(objectSchema, "query")
+			parameters = append(parameters, parametersFromSchema(objectSchema, "query")...)
 		}
+	}
+	if len(parameters) > 0 {
+		operation["parameters"] = parameters
 	}
 
 	inputSchema := objectSchema
@@ -114,13 +121,36 @@ func exportAiTool(api *RequestApi) {
 	aiToolMu.Unlock()
 }
 
-// upsertExportedAiTool 按工具名去重更新；调用方须持有 aiToolMu 写锁。
+// uniqueToolName 为工具名消歧：同一接口(method+path)重复导出时沿用原名，
+// 不同接口撞名时追加序号，避免后注册的接口覆盖已有接口。
+func uniqueToolName(name, method, path string) string {
+	aiToolMu.RLock()
+	defer aiToolMu.RUnlock()
+
+	used := make(map[string]bool, len(ExportedAiTools))
+	for _, existing := range ExportedAiTools {
+		if existing == nil {
+			continue
+		}
+		if existing.Method == method && existing.Path == path {
+			return existing.Name // 同一接口重复导出：保持名称稳定
+		}
+		used[existing.Name] = true
+	}
+	candidate := name
+	for i := 2; used[candidate]; i++ {
+		candidate = fmt.Sprintf("%s_%d", name, i)
+	}
+	return candidate
+}
+
+// upsertExportedAiTool 按 method + path 判定接口身份并去重更新；调用方须持有 aiToolMu 写锁。
 // 每次复制切片再替换，避免原地修改已暴露给外部的底层数组。
 func upsertExportedAiTool(tool *AiTool) {
 	updated := make([]*AiTool, len(ExportedAiTools))
 	copy(updated, ExportedAiTools)
 	for i, existing := range updated {
-		if existing != nil && existing.Name == tool.Name {
+		if existing != nil && existing.Method == tool.Method && existing.Path == tool.Path {
 			updated[i] = tool
 			ExportedAiTools = updated
 			return
@@ -153,8 +183,16 @@ func parametersFromSchema(schema map[string]any, in string) []map[string]any {
 		if prop == nil {
 			continue
 		}
-		if t, _ := prop["type"].(string); t == "object" {
+		propType, _ := prop["type"].(string)
+		if propType == "object" {
 			continue // 嵌套对象无法通过 query 绑定，跳过
+		}
+		if propType == "array" {
+			if items, _ := prop["items"].(map[string]any); items != nil {
+				if it, _ := items["type"].(string); it == "object" {
+					continue // 结构体数组无法通过 query 绑定，跳过
+				}
+			}
 		}
 		param := map[string]any{"name": name, "in": in, "schema": prop}
 		if required[name] {
@@ -177,9 +215,30 @@ func toStrSet(v any) map[string]bool {
 // ---- path / name helpers ----
 
 var (
-	ginPathParamRe = regexp.MustCompile(`[:*]([a-zA-Z0-9_]+)`)
-	toolNameRe     = regexp.MustCompile(`[^a-zA-Z0-9]+`)
+	ginPathParamRe     = regexp.MustCompile(`[:*]([a-zA-Z0-9_]+)`)
+	openApiPathParamRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
+	toolNameRe         = regexp.MustCompile(`[^a-zA-Z0-9]+`)
 )
+
+// pathParameters 为路径模板中的 {name} 生成必填的 path 参数声明（OpenAPI 3 要求）。
+func pathParameters(openApiPath string) []map[string]any {
+	var params []map[string]any
+	seen := map[string]bool{}
+	for _, match := range openApiPathParamRe.FindAllStringSubmatch(openApiPath, -1) {
+		name := match[1]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		params = append(params, map[string]any{
+			"name":     name,
+			"in":       "path",
+			"required": true,
+			"schema":   map[string]any{"type": "string"},
+		})
+	}
+	return params
+}
 
 func joinApiPath(base, rel string) string {
 	p := strings.TrimSuffix(base, "/")

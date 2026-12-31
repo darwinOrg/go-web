@@ -162,6 +162,147 @@ func TestExportAiToolGet(t *testing.T) {
 	}
 }
 
+func TestExportAiToolDeclaresPathParameters(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{
+		Method:        "POST",
+		BasePath:      "/public",
+		RelativePath:  "post/:id",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	tool, ok := exportedAiTool("public_post_id_post")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+
+	var spec map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &spec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	if _, ok := spec["requestBody"]; !ok {
+		t.Errorf("body method should keep requestBody, spec: %s", tool.OpenApiSpec)
+	}
+	idParam := findParamMap(t, spec, "id", "path")
+	if idParam == nil || idParam["required"] != true {
+		t.Errorf("path param id should be declared as required, spec: %s", tool.OpenApiSpec)
+	}
+
+	// GET 同时包含 path 参数与 query 参数
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "detail/:id/sub/:subId",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	detailTool, ok := exportedAiTool("public_detail_id_sub_subid_get")
+	if !ok {
+		t.Fatalf("detail tool not exported, got: %v", ExportedAiTools)
+	}
+	var detailSpec map[string]any
+	if err := json.Unmarshal(detailTool.OpenApiSpec, &detailSpec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	for _, name := range []string{"id", "subId"} {
+		if p := findParamMap(t, detailSpec, name, "path"); p == nil || p["required"] != true {
+			t.Errorf("path param %s missing or not required, spec: %s", name, detailTool.OpenApiSpec)
+		}
+	}
+	if findParamMap(t, detailSpec, "name", "query") == nil {
+		t.Errorf("query params should be kept alongside path params: %s", detailTool.OpenApiSpec)
+	}
+}
+
+func findParamMap(t *testing.T, spec map[string]any, name, in string) map[string]any {
+	t.Helper()
+	params, _ := spec["parameters"].([]any)
+	for _, p := range params {
+		m, _ := p.(map[string]any)
+		if m != nil && m["name"] == name && m["in"] == in {
+			return m
+		}
+	}
+	return nil
+}
+
+func TestExportAiToolNameCollisionKeepsBothApis(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	dashApi := &RequestApi{Method: "GET", BasePath: "/user-info", ExportAiTool: true}
+	underscoreApi := &RequestApi{Method: "GET", BasePath: "/user_info", ExportAiTool: true}
+	exportAiTool(dashApi)
+	exportAiTool(underscoreApi)
+
+	if exportedAiToolCount() != 2 {
+		t.Fatalf("colliding names should not drop an api, got: %v", ExportedAiTools)
+	}
+	first, ok := exportedAiTool("user_info_get")
+	if !ok {
+		t.Fatalf("first tool missing, got: %v", ExportedAiTools)
+	}
+	second, ok := exportedAiTool("user_info_get_2")
+	if !ok {
+		t.Fatalf("second tool should get a disambiguated name, got: %v", ExportedAiTools)
+	}
+	if first.Path != "/user-info" || second.Path != "/user_info" {
+		t.Errorf("paths wrong: %s, %s", first.Path, second.Path)
+	}
+
+	// 重复导出同名接口时名称保持稳定，且不新增条目
+	exportAiTool(dashApi)
+	exportAiTool(underscoreApi)
+	if exportedAiToolCount() != 2 {
+		t.Fatalf("re-export should not duplicate tools, got: %v", ExportedAiTools)
+	}
+	if _, ok := exportedAiTool("user_info_get"); !ok {
+		t.Errorf("name should stay stable on re-export, got: %v", ExportedAiTools)
+	}
+
+	raw := GetOpenApiSchema()
+	var doc struct {
+		Paths map[string]any `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("invalid schema: %v", err)
+	}
+	if len(doc.Paths) != 2 {
+		t.Errorf("both paths should be present in schema: %s", raw)
+	}
+}
+
+type aiArrayReq struct {
+	InnerList []aiInnerReq `json:"innerList"`
+	Name      string       `json:"name"`
+}
+
+func TestExportAiToolGetSkipsStructArrayQueryParams(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "array",
+		RequestObject: &aiArrayReq{},
+		ExportAiTool:  true,
+	})
+	tool, ok := exportedAiTool("public_array_get")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &spec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	if findParamMap(t, spec, "innerList", "query") != nil {
+		t.Errorf("struct array should not become a query param, spec: %s", tool.OpenApiSpec)
+	}
+	if findParamMap(t, spec, "name", "query") == nil {
+		t.Errorf("scalar query param should be kept, spec: %s", tool.OpenApiSpec)
+	}
+}
+
 func TestExportAiToolGetSkipsObjectQueryParams(t *testing.T) {
 	resetAiToolStateForTest(t)
 
