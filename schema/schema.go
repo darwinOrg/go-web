@@ -3,7 +3,6 @@ package schema
 
 import (
 	"encoding/json"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -43,13 +42,15 @@ func BuildObjectSchemaWithTags(obj any, depth int, priority TagPriority) map[str
 		return nil
 	}
 	t := reflect.TypeOf(obj)
+	base := t
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 	if t == nil || t.Kind() != reflect.Struct || t == timeType {
 		return nil
 	}
-	return BuildSchemaForTypeWithTags(t, depth, priority)
+	// 保留原始指针类型，让指针接收者 Marshaler 的判定不丢失。
+	return BuildSchemaForTypeWithTags(base, depth, priority)
 }
 
 // BuildSchemaForType 从任意类型构建 JSON Schema，供需要按 reflect.Type 生成 schema 的场景复用。
@@ -67,13 +68,18 @@ func buildSchemaForType(t reflect.Type, depth int, visiting map[reflect.Type]boo
 	if t == nil {
 		return nil
 	}
+	marshaler := false
 	for t.Kind() == reflect.Pointer {
+		// 指针字段实际使用指针方法集，需在解引用前逐层判定。
+		if t.Implements(marshalerType) {
+			marshaler = true
+		}
 		t = t.Elem()
 	}
 	if t == timeType {
 		return map[string]any{"type": "string", "format": "date-time"}
 	}
-	if implementsMarshaler(t) {
+	if marshaler || t.Implements(marshalerType) {
 		return map[string]any{} // 输出由 MarshalJSON 决定（如 json.RawMessage），不限定类型
 	}
 	// encoding/json 把 []byte 及其命名类型序列化为 base64 字符串
@@ -114,14 +120,6 @@ func buildSchemaForType(t reflect.Type, depth int, visiting map[reflect.Type]boo
 	}
 }
 
-// implementsMarshaler 判断类型本身是否实现了 json.Marshaler。
-// 注意：buildSchemaForType 已先把指针解引用到底，传入的 t 恒为值类型；
-// 这里只判断值方法集，与 encoding/json 对「值字段」的判定一致（指针字段的解引用后
-// 判断有罕见边界丢失，但值字段——绝大多数场景——可得到正确结果）。
-func implementsMarshaler(t reflect.Type) bool {
-	return t.Implements(marshalerType)
-}
-
 // structSchema 构建结构体 schema；visiting 记录递归路径上的类型，防止自引用无限递归。
 func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool, priority TagPriority) map[string]any {
 	if depth <= 0 || visiting[t] {
@@ -129,6 +127,7 @@ func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool, pri
 	}
 
 	properties := map[string]any{}
+	directFields := map[string]bool{} // 当前层显式字段，优先级高于任意嵌入字段
 	var required []string
 	addRequired := func(name string) {
 		if !slices.Contains(required, name) {
@@ -159,11 +158,17 @@ func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool, pri
 				if !visiting[ft] {
 					embed := structSchema(ft, depth, visiting, priority)
 					if props, ok := embed["properties"].(map[string]any); ok {
-						maps.Copy(properties, props)
+						for name, prop := range props {
+							if !directFields[name] {
+								properties[name] = prop
+							}
+						}
 					}
 					if req, ok := embed["required"].([]string); ok {
 						for _, name := range req {
-							addRequired(name)
+							if !directFields[name] {
+								addRequired(name)
+							}
 						}
 					}
 				}
@@ -172,7 +177,8 @@ func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool, pri
 			// 带命名 tag：落到下方普通字段路径
 		}
 
-		if !field.IsExported() {
+		// 未导出的匿名结构体带命名 tag 时，encoding/json 仍会序列化其导出字段。
+		if !field.IsExported() && !(field.Anonymous && ft.Kind() == reflect.Struct) {
 			continue
 		}
 
@@ -180,6 +186,11 @@ func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool, pri
 		if name == "" {
 			continue
 		}
+		// 外层字段覆盖嵌入字段时，必填属性也应由外层字段决定。
+		if _, overridden := properties[name]; overridden {
+			required = slices.DeleteFunc(required, func(n string) bool { return n == name })
+		}
+		directFields[name] = true
 		prop := buildSchemaForType(field.Type, depth-1, visiting, priority)
 		if remark := field.Tag.Get("remark"); remark != "" {
 			prop["description"] = remark
@@ -218,7 +229,7 @@ func embeddedFieldTagState(field reflect.StructField, priority TagPriority) (tag
 		}
 		parts := strings.Split(v, ",")
 		if parts[0] == "-" {
-			return tagged, len(parts) == 1 // json:"-," 表示字段名为 "-"，不算排除
+			return len(parts) > 1, len(parts) == 1 // json:"-," 表示字段名为 "-"，按普通字段处理
 		}
 		if parts[0] != "" {
 			return true, false

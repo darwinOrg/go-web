@@ -295,8 +295,9 @@ type sharedValRecvMarshal int
 func (v sharedValRecvMarshal) MarshalJSON() ([]byte, error) { return []byte(`"VAL"`), nil }
 
 type sharedMarshalMixReq struct {
-	PtrField sharedPtrRecvMarshal `json:"ptrField"` // 指针接收者：值字段走默认序列化
-	ValField sharedValRecvMarshal `json:"valField"` // 值接收者：自定义序列化，类型不可静态推断
+	PtrField sharedPtrRecvMarshal  `json:"ptrField"` // 指针接收者：值字段走默认序列化
+	ValField sharedValRecvMarshal  `json:"valField"` // 值接收者：自定义序列化，类型不可静态推断
+	PtrPtr   *sharedPtrRecvMarshal `json:"ptrPtr"`   // 指针字段：实际走指针接收者 MarshalJSON
 }
 
 func TestBuildSchemaMarshalerReceivers(t *testing.T) {
@@ -309,6 +310,62 @@ func TestBuildSchemaMarshalerReceivers(t *testing.T) {
 	// 值接收者实现了 Marshaler，输出类型无法静态推断，用不约束的 {}
 	if got := props["valField"].(map[string]any); len(got) != 0 {
 		t.Errorf("value-receiver marshaler field should be unconstrained, got: %v", got)
+	}
+	// 指针字段实际走指针接收者的 MarshalJSON，不能丢失指针信息
+	if got := props["ptrPtr"].(map[string]any); len(got) != 0 {
+		t.Errorf("pointer marshaler field should be unconstrained, got: %v", got)
+	}
+	if got := BuildSchemaForType(reflect.TypeOf((*sharedPtrRecvMarshal)(nil)), DefaultDepth); len(got) != 0 {
+		t.Errorf("pointer marshaler root should be unconstrained, got: %v", got)
+	}
+}
+
+type sharedOptionalOverrideReq struct {
+	sharedDuplicateBase
+	ID string `json:"id"` // 外层可选字段覆盖内层必填字段
+}
+
+type sharedDashEmbedBase struct {
+	Value string `json:"value"`
+}
+
+type sharedDashEmbedReq struct {
+	sharedDashEmbedBase `json:"-,"` // 字段名字面量为 "-"，不是整体排除，也不是展平
+}
+
+type sharedOuterFirstReq struct {
+	ID string `json:"id"`
+	sharedDuplicateBase
+}
+
+func TestBuildObjectSchemaEmbeddedDashNameAndRequiredOverride(t *testing.T) {
+	s := BuildObjectSchema(&sharedDashEmbedReq{}, DefaultDepth)
+	props, _ := s["properties"].(map[string]any)
+	if _, ok := props["value"]; ok {
+		t.Errorf(`embedded json:"-," field must not be flattened: %v`, props)
+	}
+	dash, ok := props["-"].(map[string]any)
+	if !ok || dash["type"] != "object" {
+		t.Fatalf(`embedded json:"-," should be a nested object named "-": %v`, props)
+	}
+	dashProps, _ := dash["properties"].(map[string]any)
+	if _, ok := dashProps["value"]; !ok {
+		t.Errorf("nested dash object should keep its properties: %v", dash)
+	}
+
+	s = BuildObjectSchema(&sharedOptionalOverrideReq{}, DefaultDepth)
+	if _, ok := s["required"]; ok {
+		t.Errorf("outer optional field must clear embedded required: %v", s["required"])
+	}
+
+	// 外层字段声明在嵌入字段之前时，仍应覆盖嵌入字段（与 encoding/json 一致）
+	s = BuildObjectSchema(&sharedOuterFirstReq{}, DefaultDepth)
+	props, _ = s["properties"].(map[string]any)
+	if id, ok := props["id"].(map[string]any); !ok || id["type"] != "string" {
+		t.Errorf("outer field before embedded field should still win: %v", props["id"])
+	}
+	if _, ok := s["required"]; ok {
+		t.Errorf("outer optional field should clear embedded required regardless of order: %v", s["required"])
 	}
 }
 
