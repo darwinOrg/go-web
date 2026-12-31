@@ -195,6 +195,36 @@ func TestBuildApiPathsNormalizesGinParams(t *testing.T) {
 	}
 }
 
+func TestBuildApiPathsBodyAndQueryByMethod(t *testing.T) {
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "DELETE", BasePath: "/test", RelativePath: "del", RequestObject: &swaggerArrayParamReq{}},
+			{Method: "HEAD", BasePath: "/test", RelativePath: "head"},
+			{Method: "OPTIONS", BasePath: "/test", RelativePath: "head"},
+			{Method: "TRACE", BasePath: "/test", RelativePath: "trace"},
+		},
+	})
+
+	delItem, ok := props.Paths.Paths["/test/del"]
+	if !ok || delItem.Delete == nil {
+		t.Fatalf("missing DELETE /test/del, paths: %+v", props.Paths.Paths)
+	}
+	if findParam(delItem.Delete.Parameters, "body", "body") != nil {
+		t.Errorf("DELETE should not use body parameter: %+v", delItem.Delete.Parameters)
+	}
+	if ids := findParam(delItem.Delete.Parameters, "ids", "query"); ids == nil || ids.Type != "array" || ids.Items == nil {
+		t.Errorf("DELETE should use query parameters with items: %+v", delItem.Delete.Parameters)
+	}
+
+	headItem, ok := props.Paths.Paths["/test/head"]
+	if !ok || headItem.Head == nil || headItem.Options == nil {
+		t.Fatalf("HEAD/OPTIONS should be mapped to their fields: %+v", props.Paths.Paths)
+	}
+	if _, ok := props.Paths.Paths["/test/trace"]; ok {
+		t.Errorf("unsupported HTTP method should be ignored: %+v", props.Paths.Paths)
+	}
+}
+
 func TestCreateSchemaForObject(t *testing.T) {
 	if CreateSchemaForObject(nil) != nil {
 		t.Fatal("nil object should produce nil schema")

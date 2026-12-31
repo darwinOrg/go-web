@@ -3,6 +3,7 @@ package wrapper
 import (
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -52,7 +53,7 @@ func BuildOpenApiSchema(tools []*AiTool) json.RawMessage {
 			continue
 		}
 		op := tool.OpenApiSpec
-		if len(op) == 0 {
+		if len(op) == 0 || !json.Valid(op) {
 			op, _ = json.Marshal(map[string]any{
 				"operationId": tool.Name,
 				"summary":     tool.Description,
@@ -148,9 +149,14 @@ func responseObj(respObj any) map[string]any {
 func parametersFromSchema(schema map[string]any, in string) []map[string]any {
 	props, _ := schema["properties"].(map[string]any)
 	required := toStrSet(schema["required"])
-	params := make([]map[string]any, 0, len(props))
-	for name, prop := range props {
-		param := map[string]any{"name": name, "in": in, "schema": prop}
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names) // 稳定输出，避免 map 遍历顺序导致 schema 字节漂移
+	params := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		param := map[string]any{"name": name, "in": in, "schema": props[name]}
 		if required[name] {
 			param["required"] = true
 		}
@@ -170,12 +176,21 @@ func toStrSet(v any) map[string]bool {
 
 // ---- path / name helpers ----
 
-var ginPathParamRe = regexp.MustCompile(`:([a-zA-Z0-9_]+)`)
+var (
+	ginPathParamRe = regexp.MustCompile(`[:*]([a-zA-Z0-9_]+)`)
+	toolNameRe     = regexp.MustCompile(`[^a-zA-Z0-9]+`)
+)
 
 func joinApiPath(base, rel string) string {
 	p := strings.TrimSuffix(base, "/")
 	if rel != "" {
-		p += "/" + rel
+		if !strings.HasPrefix(rel, "/") {
+			p += "/"
+		}
+		p += rel
+	}
+	for strings.Contains(p, "//") {
+		p = strings.ReplaceAll(p, "//", "/")
 	}
 	if p == "" {
 		p = "/"
@@ -183,14 +198,14 @@ func joinApiPath(base, rel string) string {
 	return p
 }
 
+// ginPathToOpenApi 把 gin 风格参数(:id、*filepath)转为 OpenAPI 风格({id})。
 func ginPathToOpenApi(path string) string {
 	return ginPathParamRe.ReplaceAllString(path, "{$1}")
 }
 
 func toolName(method, path string) string {
 	// 只保留 [a-zA-Z0-9_]，其余转下划线，保证可作为 function tool / MCP 工具名
-	re := regexp.MustCompile(`[^a-zA-Z0-9]+`)
-	return strings.ToLower(strings.Trim(re.ReplaceAllString(path, "_"), "_") + "_" + strings.ToLower(method))
+	return strings.ToLower(strings.Trim(toolNameRe.ReplaceAllString(path, "_"), "_") + "_" + strings.ToLower(method))
 }
 
 func isBodyMethod(method string) bool {

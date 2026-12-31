@@ -2,6 +2,7 @@ package wrapper
 
 import (
 	"encoding/json"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -313,6 +314,82 @@ func TestExportAiToolWithoutRequestObject(t *testing.T) {
 	}
 }
 
+func TestExportAiToolPathNormalizationAndCatchAll(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/api/",
+		RelativePath:  "/user/:id",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	tool, ok := exportedAiTool("api_user_id_get")
+	if !ok {
+		t.Fatalf("normalized path tool not exported, got: %v", ExportedAiTools)
+	}
+	if tool.Path != "/api/user/{id}" {
+		t.Errorf("normalized path = %s", tool.Path)
+	}
+
+	exportAiTool(&RequestApi{
+		Method:       "GET",
+		BasePath:     "/api",
+		RelativePath: "files/*filepath",
+		ExportAiTool: true,
+	})
+	tool, ok = exportedAiTool("api_files_filepath_get")
+	if !ok {
+		t.Fatalf("catch-all tool not exported, got: %v", ExportedAiTools)
+	}
+	if tool.Path != "/api/files/{filepath}" {
+		t.Errorf("catch-all path = %s", tool.Path)
+	}
+}
+
+func TestExportAiToolQueryParameterOrderStable(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	api := &RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "ordered",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	}
+	exportAiTool(api)
+	first, ok := exportedAiTool("public_ordered_get")
+	if !ok {
+		t.Fatalf("tool not exported")
+	}
+	firstSpec := string(first.OpenApiSpec)
+	for i := 0; i < 20; i++ {
+		exportAiTool(api)
+		cur, _ := exportedAiTool("public_ordered_get")
+		if string(cur.OpenApiSpec) != firstSpec {
+			t.Fatalf("OpenApiSpec bytes drift on iteration %d:\n%s\n%s", i, firstSpec, cur.OpenApiSpec)
+		}
+	}
+
+	var spec map[string]any
+	if err := json.Unmarshal(first.OpenApiSpec, &spec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	params, _ := spec["parameters"].([]any)
+	if len(params) < 2 {
+		t.Fatalf("expected multiple query params, got: %v", params)
+	}
+	var names []string
+	for _, p := range params {
+		if m, ok := p.(map[string]any); ok {
+			names = append(names, m["name"].(string))
+		}
+	}
+	if !sort.StringsAreSorted(names) {
+		t.Errorf("query parameter order should be sorted, got: %v", names)
+	}
+}
+
 func TestExportAiToolOnlyFlaggedAndDedup(t *testing.T) {
 	resetAiToolStateForTest(t)
 	flagged := &RequestApi{
@@ -451,6 +528,23 @@ func TestGetOpenApiSchema(t *testing.T) {
 	var spec map[string]any
 	if err := json.Unmarshal(op, &spec); err != nil || spec["operationId"] != "public_post_id_post" {
 		t.Errorf("operation wrong: %s, err: %v", op, err)
+	}
+}
+
+func TestBuildOpenApiSchemaToleratesInvalidSpec(t *testing.T) {
+	raw := BuildOpenApiSchema([]*AiTool{
+		{Name: "bad", Method: "GET", Path: "/bad", OpenApiSpec: json.RawMessage(`{invalid`)},
+	})
+	var doc struct {
+		OpenAPI string                                `json:"openapi"`
+		Paths   map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("schema should stay valid json, got: %s, err: %v", raw, err)
+	}
+	op, ok := doc.Paths["/bad"]["get"]
+	if !ok || !json.Valid(op) {
+		t.Fatalf("invalid spec should fall back to default operation, got: %s", raw)
 	}
 }
 

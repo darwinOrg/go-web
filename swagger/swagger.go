@@ -189,10 +189,10 @@ func buildApiPaths(requestApis []*wrapper.RequestApi) *spec.Paths {
 		parameters := buildPathParameters(url)
 		if api.RequestObject != nil {
 			tpe := reflect.TypeOf(api.RequestObject)
-			if strings.EqualFold(api.Method, http.MethodGet) {
-				parameters = append(parameters, buildGetParameters(tpe)...)
-			} else {
+			if isBodyMethod(api.Method) {
 				parameters = append(parameters, buildPostParameters(tpe)...)
+			} else {
+				parameters = append(parameters, buildGetParameters(tpe)...)
 			}
 		}
 
@@ -219,8 +219,12 @@ func buildApiPaths(requestApis []*wrapper.RequestApi) *spec.Paths {
 			item.Delete = operation
 		case http.MethodPatch:
 			item.Patch = operation
+		case http.MethodHead:
+			item.Head = operation
+		case http.MethodOptions:
+			item.Options = operation
 		default:
-			item.Post = operation
+			continue // 不支持的 HTTP 方法直接忽略，避免错误塞进 Post
 		}
 		paths[url] = item
 	}
@@ -292,6 +296,15 @@ func buildPostParameters(tpe reflect.Type) []spec.Parameter {
 	bodyParam := *spec.BodyParam("body", createSchemaForType(tpe))
 	bodyParam.Required = true
 	return []spec.Parameter{bodyParam}
+}
+
+// isBodyMethod 与 wrapper 的绑定语义保持一致：POST/PUT/PATCH 走 body，其余方法走 query。
+func isBodyMethod(method string) bool {
+	switch strings.ToUpper(method) {
+	case http.MethodPost, http.MethodPut, http.MethodPatch:
+		return true
+	}
+	return false
 }
 
 func requiredSet(v any) map[string]bool {
