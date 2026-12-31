@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"log"
 	"maps"
-	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -27,13 +26,6 @@ type AiToolStore interface {
 	Save(tool *AiTool) error
 }
 
-// EnableAiToolExport 导出开关：默认读环境变量 ENABLE_AI_TOOL_EXPORT(true/1 时开启)，也可在代码中直接赋值。
-// 需与 RequestHolder.ExportAiTool 同时为 true 才会导出工具。
-var EnableAiToolExport = func() bool {
-	v := os.Getenv("ENABLE_AI_TOOL_EXPORT")
-	return v == "true" || v == "1"
-}()
-
 var (
 	aiToolStore AiToolStore
 
@@ -41,10 +33,15 @@ var (
 	exportedAiTools = map[string]*AiTool{} // 内存中已导出的 AiTool，按工具名去重
 )
 
-// RegisterAiToolStore 注册存储层实现；若开关已开启，会补导出已标记 ExportAiTool 的接口。
+// RegisterAiToolStore 注册存储层实现并开启 AI 工具导出，同时补导出已标记 ExportAiTool 的接口。
+// 传入 nil 可关闭导出并清空内存中的导出工具集合。
 func RegisterAiToolStore(store AiToolStore) {
+	aiToolMu.Lock()
 	aiToolStore = store
-	if EnableAiToolExport {
+	exportedAiTools = map[string]*AiTool{}
+	aiToolMu.Unlock()
+
+	if store != nil {
 		for _, api := range RequestApis {
 			exportAiTool(api)
 		}
@@ -93,7 +90,13 @@ func BuildOpenApiSchema(tools []*AiTool) json.RawMessage {
 }
 
 func exportAiTool(api *RequestApi) {
-	if !EnableAiToolExport || api == nil || !api.ExportAiTool || api.RequestObject == nil {
+	if api == nil || !api.ExportAiTool || api.RequestObject == nil {
+		return
+	}
+	aiToolMu.RLock()
+	store := aiToolStore
+	aiToolMu.RUnlock()
+	if store == nil {
 		return
 	}
 
@@ -131,13 +134,13 @@ func exportAiTool(api *RequestApi) {
 		InputSchema: inputBytes,
 	}
 	aiToolMu.Lock()
-	exportedAiTools[name] = tool
+	if aiToolStore == store { // 期间未被重新注册或关闭，避免写入过期工具
+		exportedAiTools[name] = tool
+	}
 	aiToolMu.Unlock()
 
-	if aiToolStore != nil {
-		if err := aiToolStore.Save(tool); err != nil {
-			log.Printf("save ai tool %s to store error: %v", name, err)
-		}
+	if err := store.Save(tool); err != nil {
+		log.Printf("save ai tool %s to store error: %v", name, err)
 	}
 }
 

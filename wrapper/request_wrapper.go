@@ -289,7 +289,5 @@ func AppendRequestApi[T any, V any](rh *RequestHolder[T, V], method string) {
 	}
 	RequestApis = append(RequestApis, api)
 
-	if EnableAiToolExport {
-		exportAiTool(api)
-	}
+	exportAiTool(api)
 }
