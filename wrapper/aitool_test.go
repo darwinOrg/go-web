@@ -196,6 +196,92 @@ func TestBuildObjectSchemaEnhancements(t *testing.T) {
 	}
 }
 
+type aiDeepLeaf struct {
+	Value string `json:"value" remark:"深层值"`
+}
+
+type aiDeepL5 struct {
+	Leaf *aiDeepLeaf `json:"leaf"`
+}
+
+type aiDeepL4 struct {
+	L5 aiDeepL5 `json:"l5"`
+}
+
+type aiDeepL3 struct {
+	L4 []aiDeepL4 `json:"l4"`
+}
+
+type aiDeepL2 struct {
+	L3 *aiDeepL3 `json:"l3"`
+}
+
+type aiDeepL1 struct {
+	L2 aiDeepL2 `json:"l2"`
+}
+
+func nestedSchemaProperty(t *testing.T, root map[string]any, path ...string) map[string]any {
+	t.Helper()
+	cur := root
+	for _, key := range path {
+		props, _ := cur["properties"].(map[string]any)
+		next, ok := props[key].(map[string]any)
+		if !ok {
+			t.Fatalf("missing property %q along %v, current schema: %v", key, path, cur)
+		}
+		if items, ok := next["items"].(map[string]any); ok {
+			next = items
+		}
+		cur = next
+	}
+	return cur
+}
+
+func TestExportAiToolDeepNestedSchema(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{
+		Method:         "POST",
+		BasePath:       "/public",
+		RelativePath:   "deep",
+		RequestObject:  &aiDeepL1{},
+		ResponseObject: &aiDeepL1{},
+		ExportAiTool:   true,
+	})
+
+	tool, ok := exportedAiTool("public_deep_post")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+
+	path := []string{"l2", "l3", "l4", "l5", "leaf", "value"}
+	var inputSchema map[string]any
+	if err := json.Unmarshal(tool.InputSchema, &inputSchema); err != nil {
+		t.Fatalf("inputSchema invalid json: %v", err)
+	}
+	if leaf := nestedSchemaProperty(t, inputSchema, path...); leaf["type"] != "string" || leaf["description"] != "深层值" {
+		t.Errorf("deep request property wrong: %v", leaf)
+	}
+
+	var op map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &op); err != nil {
+		t.Fatalf("openApiSpec invalid json: %v", err)
+	}
+	if leaf := deepResponseProperty(t, op, path...); leaf["type"] != "string" || leaf["description"] != "深层值" {
+		t.Errorf("deep response property wrong: %v", leaf)
+	}
+}
+
+func deepResponseProperty(t *testing.T, op map[string]any, path ...string) map[string]any {
+	t.Helper()
+	responses, _ := op["responses"].(map[string]any)
+	resp200, _ := responses["200"].(map[string]any)
+	content, _ := resp200["content"].(map[string]any)
+	jsonContent, _ := content["application/json"].(map[string]any)
+	root, _ := jsonContent["schema"].(map[string]any)
+	return nestedSchemaProperty(t, root, path...)
+}
+
 func TestExportAiToolOnlyFlaggedAndDedup(t *testing.T) {
 	resetAiToolStateForTest(t)
 	flagged := &RequestApi{

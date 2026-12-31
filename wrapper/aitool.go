@@ -81,7 +81,7 @@ func exportAiTool(api *RequestApi) {
 	fullPath := joinApiPath(api.BasePath, api.RelativePath)
 	openApiPath := ginPathToOpenApi(fullPath)
 	name := toolName(api.Method, fullPath)
-	objectSchema := schema.BuildObjectSchema(api.RequestObject, 3)
+	objectSchema := schema.BuildObjectSchema(api.RequestObject, schema.DefaultDepth)
 
 	operation := map[string]any{
 		"operationId": name,
@@ -134,7 +134,7 @@ func upsertExportedAiTool(tool *AiTool) {
 func responseObj(respObj any) map[string]any {
 	resp := map[string]any{"description": "OK"}
 	if respObj != nil {
-		if objectSchema := schema.BuildObjectSchema(respObj, 3); objectSchema != nil {
+		if objectSchema := schema.BuildObjectSchema(respObj, schema.DefaultDepth); objectSchema != nil {
 			resp["content"] = map[string]any{"application/json": map[string]any{"schema": objectSchema}}
 		}
 	}
