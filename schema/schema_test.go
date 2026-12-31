@@ -93,6 +93,85 @@ type recursiveSlice []recursiveSlice
 
 type recursiveMap map[string]recursiveMap
 
+type sharedDuplicateBase struct {
+	ID int `json:"id" binding:"required"`
+}
+
+type sharedDuplicateReq struct {
+	sharedDuplicateBase
+	ID   string `json:"id" binding:"required"`
+	Dash string `json:"-,"`
+}
+
+type deepScalarL3 struct {
+	Text  string    `json:"text"`
+	Count int       `json:"count"`
+	At    time.Time `json:"at"`
+	Blob  []byte    `json:"blob"`
+}
+
+type deepScalarL2 struct {
+	L3 deepScalarL3 `json:"l3"`
+}
+
+type deepScalarL1 struct {
+	L2 deepScalarL2 `json:"l2"`
+}
+
+func TestBuildObjectSchemaDepthExhaustionKeepsScalars(t *testing.T) {
+	// depth=4 时最内层字段恰好以 depth=0 进入 buildSchemaForType，标量仍应正确
+	s := BuildObjectSchema(&struct {
+		L1 deepScalarL1 `json:"l1"`
+	}{}, 4)
+	leaf := nestedProperty(t, s, "l1", "l2", "l3")
+	leafProps, _ := leaf["properties"].(map[string]any)
+	if got := leafProps["text"].(map[string]any); got["type"] != "string" {
+		t.Errorf("deep string wrong: %v", got)
+	}
+	if got := leafProps["count"].(map[string]any); got["type"] != "integer" {
+		t.Errorf("deep integer wrong: %v", got)
+	}
+	if got := leafProps["at"].(map[string]any); got["type"] != "string" || got["format"] != "date-time" {
+		t.Errorf("deep time.Time wrong: %v", got)
+	}
+	if got := leafProps["blob"].(map[string]any); got["type"] != "string" || got["format"] != "byte" {
+		t.Errorf("[]byte should map to base64 string, got: %v", got)
+	}
+
+	// depth=0 时标量类型依然正确
+	if got := BuildSchemaForType(reflect.TypeOf(time.Time{}), 0); got["type"] != "string" || got["format"] != "date-time" {
+		t.Errorf("time.Time at depth 0 wrong: %v", got)
+	}
+}
+
+func nestedProperty(t *testing.T, root map[string]any, path ...string) map[string]any {
+	t.Helper()
+	cur := root
+	for _, key := range path {
+		props, _ := cur["properties"].(map[string]any)
+		next, ok := props[key].(map[string]any)
+		if !ok {
+			t.Fatalf("missing property %q along %v, current: %v", key, path, cur)
+		}
+		cur = next
+	}
+	return cur
+}
+
+func TestBuildObjectSchemaRequiredDedupAndDashTag(t *testing.T) {
+	s := BuildObjectSchema(&sharedDuplicateReq{}, DefaultDepth)
+	if required, _ := s["required"].([]string); len(required) != 1 || required[0] != "id" {
+		t.Errorf("required should be deduplicated: %v", s["required"])
+	}
+	props, _ := s["properties"].(map[string]any)
+	if id, ok := props["id"].(map[string]any); !ok || id["type"] != "string" {
+		t.Errorf("outer field should override embedded field: %v", props["id"])
+	}
+	if dash, ok := props["-"].(map[string]any); !ok || dash["type"] != "string" {
+		t.Errorf("json:\"-,\" should use literal '-' as name: %v", props)
+	}
+}
+
 func TestBuildSchemaRecursiveSliceAndMap(t *testing.T) {
 	if got := BuildSchemaForType(reflect.TypeOf(recursiveSlice{}), DefaultDepth); got["type"] != "array" {
 		t.Errorf("recursive slice root wrong: %v", got)

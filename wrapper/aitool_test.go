@@ -282,6 +282,37 @@ func deepResponseProperty(t *testing.T, op map[string]any, path ...string) map[s
 	return nestedSchemaProperty(t, root, path...)
 }
 
+func TestExportAiToolWithoutRequestObject(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{
+		Method:       "GET",
+		BasePath:     "/public",
+		RelativePath: "health",
+		Remark:       "健康检查",
+		ExportAiTool: true,
+	})
+
+	tool, ok := exportedAiTool("public_health_get")
+	if !ok {
+		t.Fatalf("tool without RequestObject should be exported, got: %v", ExportedAiTools)
+	}
+	var inputSchema map[string]any
+	if err := json.Unmarshal(tool.InputSchema, &inputSchema); err != nil {
+		t.Fatalf("inputSchema invalid json: %v", err)
+	}
+	if inputSchema["type"] != "object" {
+		t.Errorf("empty input schema wrong: %v", inputSchema)
+	}
+	var op map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &op); err != nil {
+		t.Fatalf("openApiSpec invalid json: %v", err)
+	}
+	if _, ok := op["parameters"]; ok {
+		t.Errorf("no request object should not produce parameters: %v", op)
+	}
+}
+
 func TestExportAiToolOnlyFlaggedAndDedup(t *testing.T) {
 	resetAiToolStateForTest(t)
 	flagged := &RequestApi{

@@ -100,6 +100,47 @@ type swaggerNode struct {
 	Next *swaggerNode `json:"next"`
 }
 
+type swaggerArrayParamReq struct {
+	IDs  []int    `form:"ids" json:"ids" remark:"ID 列表"`
+	Tags []string `form:"tags" json:"tags"`
+}
+
+func TestBuildApiPathsSamePathMultipleMethods(t *testing.T) {
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "GET", BasePath: "/test", RelativePath: "item", Remark: "查询", RequestObject: &swaggerArrayParamReq{}},
+			{Method: "POST", BasePath: "/test", RelativePath: "item", Remark: "创建", RequestObject: &swaggerUserReq{}},
+			{Method: "PUT", BasePath: "/test", RelativePath: "item", Remark: "更新", RequestObject: &swaggerUserReq{}},
+			{Method: "DELETE", BasePath: "/test", RelativePath: "item", Remark: "删除"},
+			{Method: "PATCH", BasePath: "/test", RelativePath: "item", Remark: "局部更新"},
+			nil,
+		},
+	})
+
+	item, ok := props.Paths.Paths["/test/item"]
+	if !ok {
+		t.Fatalf("missing /test/item, paths: %+v", props.Paths.Paths)
+	}
+	if item.Get == nil || item.Get.Summary != "查询" || item.Post == nil || item.Post.Summary != "创建" ||
+		item.Put == nil || item.Put.Summary != "更新" || item.Delete == nil || item.Delete.Summary != "删除" ||
+		item.Patch == nil || item.Patch.Summary != "局部更新" {
+		t.Fatalf("operations overwritten or misplaced: %+v", item.PathItemProps)
+	}
+
+	params := map[string]spec.Parameter{}
+	for _, p := range item.Get.Parameters {
+		params[p.Name] = p
+	}
+	ids, ok := params["ids"]
+	if !ok || ids.Type != "array" || ids.Items == nil || ids.Items.Type != "integer" {
+		t.Errorf("array query parameter missing items: %+v", params["ids"])
+	}
+	tags, ok := params["tags"]
+	if !ok || tags.Type != "array" || tags.Items == nil || tags.Items.Type != "string" {
+		t.Errorf("string array query parameter missing items: %+v", params["tags"])
+	}
+}
+
 func TestCreateSchemaForObject(t *testing.T) {
 	if CreateSchemaForObject(nil) != nil {
 		t.Fatal("nil object should produce nil schema")
@@ -147,6 +188,9 @@ func TestExportSwaggerFile(t *testing.T) {
 	wrapper.RequestApis = nil
 	defer func() { wrapper.RequestApis = oldApis }()
 
+	if got := ExportSwaggerFile(nil); got != "" {
+		t.Errorf("expected empty result for nil request, got %s", got)
+	}
 	if got := ExportSwaggerFile(&ExportSwaggerRequest{OutDir: t.TempDir()}); got != "" {
 		t.Errorf("expected empty result when no APIs, got %s", got)
 	}

@@ -74,7 +74,7 @@ func BuildOpenApiSchema(tools []*AiTool) json.RawMessage {
 }
 
 func exportAiTool(api *RequestApi) {
-	if api == nil || !api.ExportAiTool || api.RequestObject == nil {
+	if api == nil || !api.ExportAiTool {
 		return
 	}
 
@@ -101,8 +101,12 @@ func exportAiTool(api *RequestApi) {
 		}
 	}
 
+	inputSchema := objectSchema
+	if inputSchema == nil {
+		inputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
+	}
 	specBytes, _ := json.Marshal(operation)
-	inputBytes, _ := json.Marshal(objectSchema)
+	inputBytes, _ := json.Marshal(inputSchema)
 	tool := &AiTool{
 		Name:        name,
 		Description: api.Remark,

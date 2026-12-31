@@ -50,6 +50,9 @@ func ExposeGinSwagger(e *gin.Engine) {
 }
 
 func ExportSwaggerFile(req *ExportSwaggerRequest) string {
+	if req == nil {
+		req = &ExportSwaggerRequest{}
+	}
 	if len(req.RequestApis) == 0 {
 		req.RequestApis = wrapper.RequestApis
 	}
@@ -137,6 +140,9 @@ func buildApiPaths(requestApis []*wrapper.RequestApi) *spec.Paths {
 	paths := map[string]spec.PathItem{}
 
 	for _, api := range requestApis {
+		if api == nil {
+			continue
+		}
 		url := fmt.Sprintf("%s/%s", api.BasePath, api.RelativePath)
 		url = strings.ReplaceAll(url, "//", "/")
 
@@ -161,16 +167,22 @@ func buildApiPaths(requestApis []*wrapper.RequestApi) *spec.Paths {
 			},
 		}
 
-		itemProps := spec.PathItemProps{}
-		if strings.EqualFold(api.Method, http.MethodGet) {
-			itemProps.Get = operation
-		} else {
-			itemProps.Post = operation
+		item := paths[url]
+		switch strings.ToUpper(api.Method) {
+		case http.MethodGet:
+			item.Get = operation
+		case http.MethodPost:
+			item.Post = operation
+		case http.MethodPut:
+			item.Put = operation
+		case http.MethodDelete:
+			item.Delete = operation
+		case http.MethodPatch:
+			item.Patch = operation
+		default:
+			item.Post = operation
 		}
-
-		paths[url] = spec.PathItem{
-			PathItemProps: itemProps,
-		}
+		paths[url] = item
 	}
 
 	return &spec.Paths{
@@ -212,10 +224,28 @@ func buildGetParameters(tpe reflect.Type) []spec.Parameter {
 		p.Format, _ = prop["format"].(string)
 		p.Description, _ = prop["description"].(string)
 		p.Required = required[name]
+		if typeStr == "array" {
+			p.Items = itemsFromSchema(prop["items"])
+		}
 		parameters = append(parameters, p)
 	}
 
 	return parameters
+}
+
+func itemsFromSchema(v any) *spec.Items {
+	if v == nil {
+		return nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var items spec.Items
+	if err := json.Unmarshal(b, &items); err != nil {
+		return nil
+	}
+	return &items
 }
 
 func buildPostParameters(tpe reflect.Type) []spec.Parameter {
