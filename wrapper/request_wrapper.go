@@ -64,6 +64,7 @@ type RequestApi struct {
 	Remark         string
 	RequestObject  any
 	ResponseObject any
+	ExportAiTool   bool
 }
 
 type RequestHolder[T any, V any] struct {
@@ -71,13 +72,14 @@ type RequestHolder[T any, V any] struct {
 	Remark           string
 	RelativePath     string
 	PreHandlersChain gin.HandlersChain
-	NonLogin         bool
 	AllowRoles       []string
 	AllowProducts    []int
 	NeedPermissions  []string
 	LogLevel         LogLevel
+	NonLogin         bool
 	NotLogSQL        bool
 	EnableTracer     bool
+	ExportAiTool     bool
 	SlowThreshold    time.Duration
 	BizHandler       HandlerFunc[T, V]
 }
@@ -283,6 +285,7 @@ func AppendRequestApi[T any, V any](rh *RequestHolder[T, V], method string) {
 		Remark:         rh.Remark,
 		RequestObject:  new(T),
 		ResponseObject: new(V),
+		ExportAiTool:   rh.ExportAiTool,
 	}
 	RequestApis = append(RequestApis, api)
 

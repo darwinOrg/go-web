@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	dgctx "github.com/darwinOrg/go-common/context"
+	"github.com/gin-gonic/gin"
 )
 
 type aiInnerReq struct {
@@ -33,7 +36,24 @@ func (s *memAiToolStore) Save(tool *AiTool) error {
 	return nil
 }
 
+func enableAiToolExportForTest(t *testing.T) {
+	t.Helper()
+	old := EnableAiToolExport
+	EnableAiToolExport = true
+	aiToolMu.Lock()
+	oldTools := exportedAiTools
+	exportedAiTools = map[string]*AiTool{}
+	aiToolMu.Unlock()
+	t.Cleanup(func() {
+		EnableAiToolExport = old
+		aiToolMu.Lock()
+		exportedAiTools = oldTools
+		aiToolMu.Unlock()
+	})
+}
+
 func TestExportAiToolPost(t *testing.T) {
+	enableAiToolExportForTest(t)
 	store := &memAiToolStore{}
 	aiToolStore = store
 	defer func() { aiToolStore = nil }()
@@ -45,6 +65,7 @@ func TestExportAiToolPost(t *testing.T) {
 		Remark:         "测试post接口",
 		RequestObject:  &aiMockReq{},
 		ResponseObject: &aiMockResp{},
+		ExportAiTool:   true,
 	})
 
 	tool, ok := store.tools["public_post_id_post"]
@@ -83,6 +104,7 @@ func TestExportAiToolPost(t *testing.T) {
 }
 
 func TestExportAiToolGet(t *testing.T) {
+	enableAiToolExportForTest(t)
 	store := &memAiToolStore{}
 	aiToolStore = store
 	defer func() { aiToolStore = nil }()
@@ -94,6 +116,7 @@ func TestExportAiToolGet(t *testing.T) {
 		Remark:         "测试get接口",
 		RequestObject:  &aiMockReq{},
 		ResponseObject: &aiMockResp{},
+		ExportAiTool:   true,
 	})
 
 	tool, ok := store.tools["public_get_get"]
@@ -169,5 +192,167 @@ func TestBuildObjectSchemaEnhancements(t *testing.T) {
 	}
 	if _, ok := sp["private"]; ok {
 		t.Errorf("unexported field should be skipped")
+	}
+}
+
+func TestExportAiToolRequiresFlag(t *testing.T) {
+	enableAiToolExportForTest(t)
+	store := &memAiToolStore{}
+	aiToolStore = store
+	defer func() { aiToolStore = nil }()
+
+	// 未开启 ExportAiTool 的接口不导出
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "private",
+		RequestObject: &aiMockReq{},
+	})
+	if len(store.tools) != 0 {
+		t.Fatalf("unflagged api should not be exported, got: %v", store.tools)
+	}
+
+	// 全局开关关闭时，即使 ExportAiTool=true 也不导出
+	EnableAiToolExport = false
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "disabled",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	if len(store.tools) != 0 {
+		t.Fatalf("disabled export should not save tools, got: %v", store.tools)
+	}
+
+	// 全局开关与 ExportAiTool 同时开启才导出
+	EnableAiToolExport = true
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "enabled",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	if _, ok := store.tools["public_enabled_get"]; !ok {
+		t.Fatalf("flagged api should be exported, got: %v", store.tools)
+	}
+}
+
+func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
+	enableAiToolExportForTest(t)
+	store := &memAiToolStore{}
+	aiToolStore = store
+	defer func() { aiToolStore = nil }()
+
+	oldApis := RequestApis
+	RequestApis = nil
+	defer func() { RequestApis = oldApis }()
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	group := engine.Group("/api")
+
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:  group,
+		RelativePath: "hidden",
+		Remark:       "不导出",
+		ExportAiTool: false,
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:  group,
+		RelativePath: "exposed",
+		Remark:       "导出",
+		ExportAiTool: true,
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+
+	if len(RequestApis) != 2 {
+		t.Fatalf("RequestApis len = %d", len(RequestApis))
+	}
+	if RequestApis[0].ExportAiTool || !RequestApis[1].ExportAiTool {
+		t.Fatalf("ExportAiTool not propagated: %v, %v", RequestApis[0].ExportAiTool, RequestApis[1].ExportAiTool)
+	}
+	if len(store.tools) != 1 {
+		t.Fatalf("expected only 1 exported tool, got: %v", store.tools)
+	}
+	if _, ok := store.tools["api_exposed_post"]; !ok {
+		t.Fatalf("expected api_exposed_post, got: %v", store.tools)
+	}
+}
+
+func TestRegisterAiToolStoreBackfillOnlyFlagged(t *testing.T) {
+	enableAiToolExportForTest(t)
+	oldApis, oldStore := RequestApis, aiToolStore
+	defer func() { RequestApis, aiToolStore = oldApis, oldStore }()
+
+	RequestApis = []*RequestApi{
+		{Method: "GET", BasePath: "/public", RelativePath: "a", RequestObject: &aiMockReq{}, ExportAiTool: false},
+		{Method: "GET", BasePath: "/public", RelativePath: "b", RequestObject: &aiMockReq{}, ExportAiTool: true},
+	}
+	store := &memAiToolStore{}
+	RegisterAiToolStore(store)
+	if len(store.tools) != 1 {
+		t.Fatalf("expected only flagged tool backfilled, got: %v", store.tools)
+	}
+	if _, ok := store.tools["public_b_get"]; !ok {
+		t.Fatalf("expected public_b_get, got: %v", store.tools)
+	}
+}
+
+func TestGetOpenApiSchema(t *testing.T) {
+	enableAiToolExportForTest(t)
+	aiToolStore = nil // 无外部存储层时依然可获取 schema
+	defer func() { aiToolStore = nil }()
+
+	raw := GetOpenApiSchema()
+	var empty struct {
+		Paths map[string]any `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &empty); err != nil || len(empty.Paths) != 0 {
+		t.Fatalf("expected empty paths, schema: %s, err: %v", raw, err)
+	}
+
+	exportAiTool(&RequestApi{
+		Method:        "POST",
+		BasePath:      "/public",
+		RelativePath:  "post/:id",
+		Remark:        "测试post接口",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "hidden",
+		RequestObject: &aiMockReq{},
+	})
+
+	raw = GetOpenApiSchema()
+	var doc struct {
+		OpenAPI string                                `json:"openapi"`
+		Paths   map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("invalid openapi schema json: %v", err)
+	}
+	if doc.OpenAPI != "3.0.3" {
+		t.Errorf("openapi = %s", doc.OpenAPI)
+	}
+	if len(doc.Paths) != 1 {
+		t.Fatalf("expected only 1 exported path, schema: %s", raw)
+	}
+	op, ok := doc.Paths["/public/post/{id}"]["post"]
+	if !ok {
+		t.Fatalf("missing exported operation, schema: %s", raw)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(op, &spec); err != nil || spec["operationId"] != "public_post_id_post" {
+		t.Errorf("operation wrong: %s, err: %v", op, err)
 	}
 }

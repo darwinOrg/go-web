@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,14 +28,20 @@ type AiToolStore interface {
 }
 
 // EnableAiToolExport 导出开关：默认读环境变量 ENABLE_AI_TOOL_EXPORT(true/1 时开启)，也可在代码中直接赋值。
+// 需与 RequestHolder.ExportAiTool 同时为 true 才会导出工具。
 var EnableAiToolExport = func() bool {
 	v := os.Getenv("ENABLE_AI_TOOL_EXPORT")
 	return v == "true" || v == "1"
 }()
 
-var aiToolStore AiToolStore
+var (
+	aiToolStore AiToolStore
 
-// RegisterAiToolStore 注册存储层实现；若开关已开启，会补导出已注册的接口。
+	aiToolMu        sync.RWMutex
+	exportedAiTools = map[string]*AiTool{} // 内存中已导出的 AiTool，按工具名去重
+)
+
+// RegisterAiToolStore 注册存储层实现；若开关已开启，会补导出已标记 ExportAiTool 的接口。
 func RegisterAiToolStore(store AiToolStore) {
 	aiToolStore = store
 	if EnableAiToolExport {
@@ -44,8 +51,49 @@ func RegisterAiToolStore(store AiToolStore) {
 	}
 }
 
+// GetOpenApiSchema 动态生成当前已导出 AI 工具的 OpenAPI 3.0.3 schema 文档。
+// 数据源为内存中的导出工具集合，无需依赖外部存储层；无导出工具时 paths 为空对象。
+func GetOpenApiSchema() json.RawMessage {
+	aiToolMu.RLock()
+	tools := make([]*AiTool, 0, len(exportedAiTools))
+	for _, tool := range exportedAiTools {
+		tools = append(tools, tool)
+	}
+	aiToolMu.RUnlock()
+	return BuildOpenApiSchema(tools)
+}
+
+// BuildOpenApiSchema 将 AiTool 列表组装为标准 OpenAPI 3.0.3 文档。
+func BuildOpenApiSchema(tools []*AiTool) json.RawMessage {
+	paths := map[string]map[string]json.RawMessage{}
+	for _, tool := range tools {
+		if tool == nil || tool.Path == "" || tool.Method == "" {
+			continue
+		}
+		op := tool.OpenApiSpec
+		if len(op) == 0 {
+			op, _ = json.Marshal(map[string]any{
+				"operationId": tool.Name,
+				"summary":     tool.Description,
+				"responses":   map[string]any{"200": map[string]any{"description": "OK"}},
+			})
+		}
+		if paths[tool.Path] == nil {
+			paths[tool.Path] = map[string]json.RawMessage{}
+		}
+		paths[tool.Path][strings.ToLower(tool.Method)] = op
+	}
+	doc := map[string]any{
+		"openapi": "3.0.3",
+		"info":    map[string]any{"title": "AI Tools API", "version": "1.0.0"},
+		"paths":   paths,
+	}
+	raw, _ := json.Marshal(doc)
+	return raw
+}
+
 func exportAiTool(api *RequestApi) {
-	if aiToolStore == nil || api == nil || api.RequestObject == nil {
+	if !EnableAiToolExport || api == nil || !api.ExportAiTool || api.RequestObject == nil {
 		return
 	}
 
@@ -82,8 +130,14 @@ func exportAiTool(api *RequestApi) {
 		OpenApiSpec: specBytes,
 		InputSchema: inputBytes,
 	}
-	if err := aiToolStore.Save(tool); err != nil {
-		log.Printf("save ai tool %s to store error: %v", name, err)
+	aiToolMu.Lock()
+	exportedAiTools[name] = tool
+	aiToolMu.Unlock()
+
+	if aiToolStore != nil {
+		if err := aiToolStore.Save(tool); err != nil {
+			log.Printf("save ai tool %s to store error: %v", name, err)
+		}
 	}
 }
 
