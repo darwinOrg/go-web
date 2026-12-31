@@ -2,7 +2,6 @@ package wrapper
 
 import (
 	"encoding/json"
-	"log"
 	"maps"
 	"reflect"
 	"regexp"
@@ -21,41 +20,34 @@ type AiTool struct {
 	InputSchema json.RawMessage // 请求参数 JSON Schema，可直接作为 function tool / MCP 工具的 inputSchema
 }
 
-// AiToolStore 存储层抽象，由外部接入方实现（DB、配置中心、MCP 注册中心等）。
-type AiToolStore interface {
-	Save(tool *AiTool) error
-}
-
 var (
-	aiToolStore AiToolStore
+	aiToolExportEnabled bool
+	aiToolMu            sync.RWMutex
 
-	aiToolMu        sync.RWMutex
-	exportedAiTools = map[string]*AiTool{} // 内存中已导出的 AiTool，按工具名去重
+	// ExportedAiTools 已导出的 AI 工具列表，外部可直接读取。
+	// 由 RegisterAiTools 开启导出后自动维护，写入采用 copy-on-write；
+	// 并发读取建议使用 GetOpenApiSchema（内部加锁）或自行同步。
+	ExportedAiTools []*AiTool
 )
 
-// RegisterAiToolStore 注册存储层实现并开启 AI 工具导出，同时补导出已标记 ExportAiTool 的接口。
-// 传入 nil 可关闭导出并清空内存中的导出工具集合。
-func RegisterAiToolStore(store AiToolStore) {
+// RegisterAiTools 开启 AI 工具导出，并补导出已标记 ExportAiTool 的接口。
+// 重复调用会按当前 RequestApis 重建 ExportedAiTools。
+func RegisterAiTools() {
 	aiToolMu.Lock()
-	aiToolStore = store
-	exportedAiTools = map[string]*AiTool{}
+	aiToolExportEnabled = true
+	ExportedAiTools = nil
 	aiToolMu.Unlock()
 
-	if store != nil {
-		for _, api := range RequestApis {
-			exportAiTool(api)
-		}
+	for _, api := range RequestApis {
+		exportAiTool(api)
 	}
 }
 
 // GetOpenApiSchema 动态生成当前已导出 AI 工具的 OpenAPI 3.0.3 schema 文档。
-// 数据源为内存中的导出工具集合，无需依赖外部存储层；无导出工具时 paths 为空对象。
+// 数据源为内存中的导出工具集合；无导出工具时 paths 为空对象。
 func GetOpenApiSchema() json.RawMessage {
 	aiToolMu.RLock()
-	tools := make([]*AiTool, 0, len(exportedAiTools))
-	for _, tool := range exportedAiTools {
-		tools = append(tools, tool)
-	}
+	tools := append([]*AiTool(nil), ExportedAiTools...)
 	aiToolMu.RUnlock()
 	return BuildOpenApiSchema(tools)
 }
@@ -94,9 +86,9 @@ func exportAiTool(api *RequestApi) {
 		return
 	}
 	aiToolMu.RLock()
-	store := aiToolStore
+	enabled := aiToolExportEnabled
 	aiToolMu.RUnlock()
-	if store == nil {
+	if !enabled {
 		return
 	}
 
@@ -134,14 +126,25 @@ func exportAiTool(api *RequestApi) {
 		InputSchema: inputBytes,
 	}
 	aiToolMu.Lock()
-	if aiToolStore == store { // 期间未被重新注册或关闭，避免写入过期工具
-		exportedAiTools[name] = tool
+	if aiToolExportEnabled {
+		upsertExportedAiTool(tool)
 	}
 	aiToolMu.Unlock()
+}
 
-	if err := store.Save(tool); err != nil {
-		log.Printf("save ai tool %s to store error: %v", name, err)
+// upsertExportedAiTool 按工具名去重更新；调用方须持有 aiToolMu 写锁。
+// 每次复制切片再替换，避免原地修改已暴露给外部的底层数组。
+func upsertExportedAiTool(tool *AiTool) {
+	updated := make([]*AiTool, len(ExportedAiTools))
+	copy(updated, ExportedAiTools)
+	for i, existing := range updated {
+		if existing != nil && existing.Name == tool.Name {
+			updated[i] = tool
+			ExportedAiTools = updated
+			return
+		}
 	}
+	ExportedAiTools = append(updated, tool)
 }
 
 func responseObj(respObj any) map[string]any {

@@ -25,43 +25,61 @@ type aiMockResp struct {
 	LogUrl string `json:"logUrl" remark:"日志地址"`
 }
 
-type memAiToolStore struct {
-	mu    sync.Mutex
-	tools map[string]*AiTool
+type aiEmbedded struct {
+	Token string `json:"token" binding:"required" remark:"令牌" title:"Token"`
 }
 
-func (s *memAiToolStore) Save(tool *AiTool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.tools == nil {
-		s.tools = map[string]*AiTool{}
-	}
-	s.tools[tool.Name] = tool
-	return nil
+type aiSelfRef struct {
+	Name    string         `json:"name"`
+	Next    *aiSelfRef     `json:"next"`
+	Meta    map[string]int `json:"meta"`
+	At      time.Time      `json:"at"`
+	private int
+}
+
+type aiEnhancedReq struct {
+	aiEmbedded
+	Code string `form:"code" json:"codeJson" remark:"编码"`
 }
 
 func resetAiToolStateForTest(t *testing.T) {
 	t.Helper()
-	oldStore, oldApis := aiToolStore, RequestApis
-	aiToolStore = nil
+	oldApis := RequestApis
 	RequestApis = nil
 	aiToolMu.Lock()
-	oldTools := exportedAiTools
-	exportedAiTools = map[string]*AiTool{}
+	oldEnabled, oldTools := aiToolExportEnabled, ExportedAiTools
+	aiToolExportEnabled = false
+	ExportedAiTools = nil
 	aiToolMu.Unlock()
 	t.Cleanup(func() {
-		aiToolStore = oldStore
 		RequestApis = oldApis
 		aiToolMu.Lock()
-		exportedAiTools = oldTools
+		aiToolExportEnabled = oldEnabled
+		ExportedAiTools = oldTools
 		aiToolMu.Unlock()
 	})
 }
 
+func exportedAiTool(name string) (*AiTool, bool) {
+	aiToolMu.RLock()
+	defer aiToolMu.RUnlock()
+	for _, tool := range ExportedAiTools {
+		if tool != nil && tool.Name == name {
+			return tool, true
+		}
+	}
+	return nil, false
+}
+
+func exportedAiToolCount() int {
+	aiToolMu.RLock()
+	defer aiToolMu.RUnlock()
+	return len(ExportedAiTools)
+}
+
 func TestExportAiToolPost(t *testing.T) {
 	resetAiToolStateForTest(t)
-	store := &memAiToolStore{}
-	RegisterAiToolStore(store)
+	RegisterAiTools()
 
 	exportAiTool(&RequestApi{
 		Method:         "POST",
@@ -73,9 +91,9 @@ func TestExportAiToolPost(t *testing.T) {
 		ExportAiTool:   true,
 	})
 
-	tool, ok := store.tools["public_post_id_post"]
+	tool, ok := exportedAiTool("public_post_id_post")
 	if !ok {
-		t.Fatalf("tool not saved, saved names: %v", store.tools)
+		t.Fatalf("tool not exported, exported names: %v", ExportedAiTools)
 	}
 	if tool.Path != "/public/post/{id}" {
 		t.Errorf("openapi path = %s", tool.Path)
@@ -110,8 +128,7 @@ func TestExportAiToolPost(t *testing.T) {
 
 func TestExportAiToolGet(t *testing.T) {
 	resetAiToolStateForTest(t)
-	store := &memAiToolStore{}
-	RegisterAiToolStore(store)
+	RegisterAiTools()
 
 	exportAiTool(&RequestApi{
 		Method:         "GET",
@@ -123,9 +140,9 @@ func TestExportAiToolGet(t *testing.T) {
 		ExportAiTool:   true,
 	})
 
-	tool, ok := store.tools["public_get_get"]
+	tool, ok := exportedAiTool("public_get_get")
 	if !ok {
-		t.Fatalf("tool not saved, saved names: %v", store.tools)
+		t.Fatalf("tool not exported, exported names: %v", ExportedAiTools)
 	}
 
 	var spec map[string]any
@@ -145,23 +162,6 @@ func TestExportAiToolGet(t *testing.T) {
 	if !found {
 		t.Errorf("missing required query param name, params: %v", params)
 	}
-}
-
-type aiEmbedded struct {
-	Token string `json:"token" binding:"required" remark:"令牌" title:"Token"`
-}
-
-type aiSelfRef struct {
-	Name    string         `json:"name"`
-	Next    *aiSelfRef     `json:"next"`
-	Meta    map[string]int `json:"meta"`
-	At      time.Time      `json:"at"`
-	private int
-}
-
-type aiEnhancedReq struct {
-	aiEmbedded
-	Code string `form:"code" json:"codeJson" remark:"编码"`
 }
 
 func TestBuildObjectSchemaEnhancements(t *testing.T) {
@@ -201,71 +201,44 @@ func TestBuildObjectSchemaEnhancements(t *testing.T) {
 
 func TestExportAiToolRequiresRegistration(t *testing.T) {
 	resetAiToolStateForTest(t)
-	store := &memAiToolStore{}
-
-	// 未调用 RegisterAiToolStore 时，即使 ExportAiTool=true 也不导出
-	exportAiTool(&RequestApi{
-		Method:        "GET",
-		BasePath:      "/public",
-		RelativePath:  "disabled",
-		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
-	})
-	var before struct {
-		Paths map[string]any `json:"paths"`
-	}
-	_ = json.Unmarshal(GetOpenApiSchema(), &before)
-	if len(store.tools) != 0 || len(before.Paths) != 0 {
-		t.Fatalf("export should be disabled before registration, tools=%v schema=%s", store.tools, GetOpenApiSchema())
-	}
-
-	// 注册 store 后开启导出，但仅导出 ExportAiTool=true 的接口
-	RegisterAiToolStore(store)
-	exportAiTool(&RequestApi{
-		Method:        "GET",
-		BasePath:      "/public",
-		RelativePath:  "private",
-		RequestObject: &aiMockReq{},
-	})
-	exportAiTool(&RequestApi{
+	flagged := &RequestApi{
 		Method:        "GET",
 		BasePath:      "/public",
 		RelativePath:  "enabled",
 		RequestObject: &aiMockReq{},
 		ExportAiTool:  true,
-	})
-	if len(store.tools) != 1 {
-		t.Fatalf("expected only flagged tool exported, got: %v", store.tools)
 	}
-	if _, ok := store.tools["public_enabled_get"]; !ok {
-		t.Fatalf("flagged api should be exported, got: %v", store.tools)
+	RequestApis = []*RequestApi{
+		{Method: "GET", BasePath: "/public", RelativePath: "private", RequestObject: &aiMockReq{}},
+		flagged,
 	}
 
-	// 传入 nil 关闭导出，并清空已导出的内存 schema
-	RegisterAiToolStore(nil)
-	exportAiTool(&RequestApi{
-		Method:        "GET",
-		BasePath:      "/public",
-		RelativePath:  "after_disable",
-		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
-	})
-	if len(store.tools) != 1 {
-		t.Fatalf("export should be disabled after RegisterAiToolStore(nil), got: %v", store.tools)
+	// 未调用 RegisterAiTools 时，即使 ExportAiTool=true 也不导出
+	exportAiTool(flagged)
+	if exportedAiToolCount() != 0 {
+		t.Fatalf("export should be disabled before registration, got: %v", ExportedAiTools)
 	}
-	var after struct {
-		Paths map[string]any `json:"paths"`
+
+	// 注册后仅导出 ExportAiTool=true 的接口
+	RegisterAiTools()
+	if exportedAiToolCount() != 1 {
+		t.Fatalf("expected only 1 exported tool, got: %v", ExportedAiTools)
 	}
-	_ = json.Unmarshal(GetOpenApiSchema(), &after)
-	if len(after.Paths) != 0 {
-		t.Fatalf("schema should be cleared after disabling export, got: %s", GetOpenApiSchema())
+	if _, ok := exportedAiTool("public_enabled_get"); !ok {
+		t.Fatalf("flagged api should be exported, got: %v", ExportedAiTools)
+	}
+
+	// 重复导出与重复注册均不产生重复项
+	exportAiTool(flagged)
+	RegisterAiTools()
+	if exportedAiToolCount() != 1 {
+		t.Fatalf("expected deduplicated tools, got: %v", ExportedAiTools)
 	}
 }
 
 func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
 	resetAiToolStateForTest(t)
-	store := &memAiToolStore{}
-	RegisterAiToolStore(store)
+	RegisterAiTools()
 
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -296,28 +269,27 @@ func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
 	if RequestApis[0].ExportAiTool || !RequestApis[1].ExportAiTool {
 		t.Fatalf("ExportAiTool not propagated: %v, %v", RequestApis[0].ExportAiTool, RequestApis[1].ExportAiTool)
 	}
-	if len(store.tools) != 1 {
-		t.Fatalf("expected only 1 exported tool, got: %v", store.tools)
+	if exportedAiToolCount() != 1 {
+		t.Fatalf("expected only 1 exported tool, got: %v", ExportedAiTools)
 	}
-	if _, ok := store.tools["api_exposed_post"]; !ok {
-		t.Fatalf("expected api_exposed_post, got: %v", store.tools)
+	if _, ok := exportedAiTool("api_exposed_post"); !ok {
+		t.Fatalf("expected api_exposed_post, got: %v", ExportedAiTools)
 	}
 }
 
-func TestRegisterAiToolStoreBackfillOnlyFlagged(t *testing.T) {
+func TestRegisterAiToolsBackfillOnlyFlagged(t *testing.T) {
 	resetAiToolStateForTest(t)
 
 	RequestApis = []*RequestApi{
 		{Method: "GET", BasePath: "/public", RelativePath: "a", RequestObject: &aiMockReq{}, ExportAiTool: false},
 		{Method: "GET", BasePath: "/public", RelativePath: "b", RequestObject: &aiMockReq{}, ExportAiTool: true},
 	}
-	store := &memAiToolStore{}
-	RegisterAiToolStore(store)
-	if len(store.tools) != 1 {
-		t.Fatalf("expected only flagged tool backfilled, got: %v", store.tools)
+	RegisterAiTools()
+	if exportedAiToolCount() != 1 {
+		t.Fatalf("expected only flagged tool backfilled, got: %v", ExportedAiTools)
 	}
-	if _, ok := store.tools["public_b_get"]; !ok {
-		t.Fatalf("expected public_b_get, got: %v", store.tools)
+	if _, ok := exportedAiTool("public_b_get"); !ok {
+		t.Fatalf("expected public_b_get, got: %v", ExportedAiTools)
 	}
 }
 
@@ -332,7 +304,7 @@ func TestGetOpenApiSchema(t *testing.T) {
 		t.Fatalf("expected empty paths, schema: %s, err: %v", raw, err)
 	}
 
-	RegisterAiToolStore(&memAiToolStore{})
+	RegisterAiTools()
 	exportAiTool(&RequestApi{
 		Method:        "POST",
 		BasePath:      "/public",
@@ -374,7 +346,6 @@ func TestGetOpenApiSchema(t *testing.T) {
 
 func TestAiToolExportConcurrentAccess(t *testing.T) {
 	resetAiToolStateForTest(t)
-	store := &memAiToolStore{}
 	api := &RequestApi{
 		Method:        "GET",
 		BasePath:      "/public",
@@ -389,10 +360,9 @@ func TestAiToolExportConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				RegisterAiToolStore(store)
+				RegisterAiTools()
 				exportAiTool(api)
 				_ = GetOpenApiSchema()
-				RegisterAiToolStore(nil)
 			}
 		}()
 	}
