@@ -141,6 +141,60 @@ func TestBuildApiPathsSamePathMultipleMethods(t *testing.T) {
 	}
 }
 
+func findParam(params []spec.Parameter, name, in string) *spec.Parameter {
+	for i := range params {
+		if params[i].Name == name && params[i].In == in {
+			return &params[i]
+		}
+	}
+	return nil
+}
+
+func TestBuildApiPathsNormalizesGinParams(t *testing.T) {
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "GET", BasePath: "/api/", RelativePath: "/user/:id", Remark: "详情", RequestObject: &swaggerUserReq{}, ResponseObject: &swaggerUserResp{}},
+			{Method: "POST", BasePath: "/api", RelativePath: "files/*filepath", Remark: "上传", RequestObject: &swaggerUserReq{}},
+			{Method: "DELETE", BasePath: "/api", RelativePath: "user/:id/sub/:subId", Remark: "删除"},
+		},
+	})
+
+	getItem, ok := props.Paths.Paths["/api/user/{id}"]
+	if !ok || getItem.Get == nil {
+		t.Fatalf("missing normalized /api/user/{id}, paths: %+v", props.Paths.Paths)
+	}
+	idParam := findParam(getItem.Get.Parameters, "id", "path")
+	if idParam == nil || !idParam.Required || idParam.Type != "string" {
+		t.Errorf("path param id wrong: %+v", idParam)
+	}
+	if findParam(getItem.Get.Parameters, "name", "query") == nil {
+		t.Errorf("query params should still exist: %+v", getItem.Get.Parameters)
+	}
+	if len(getItem.Get.Responses.StatusCodeResponses) == 0 {
+		t.Errorf("responses missing")
+	}
+
+	postItem, ok := props.Paths.Paths["/api/files/{filepath}"]
+	if !ok || postItem.Post == nil {
+		t.Fatalf("missing normalized /api/files/{filepath}, paths: %+v", props.Paths.Paths)
+	}
+	fileParam := findParam(postItem.Post.Parameters, "filepath", "path")
+	if fileParam == nil || !fileParam.Required {
+		t.Errorf("catch-all path param wrong: %+v", fileParam)
+	}
+	if bodyParam := findParam(postItem.Post.Parameters, "body", "body"); bodyParam == nil || !bodyParam.Required {
+		t.Errorf("body param missing: %+v", postItem.Post.Parameters)
+	}
+
+	deleteItem, ok := props.Paths.Paths["/api/user/{id}/sub/{subId}"]
+	if !ok || deleteItem.Delete == nil {
+		t.Fatalf("missing normalized delete path, paths: %+v", props.Paths.Paths)
+	}
+	if findParam(deleteItem.Delete.Parameters, "id", "path") == nil || findParam(deleteItem.Delete.Parameters, "subId", "path") == nil {
+		t.Errorf("delete path params missing: %+v", deleteItem.Delete.Parameters)
+	}
+}
+
 func TestCreateSchemaForObject(t *testing.T) {
 	if CreateSchemaForObject(nil) != nil {
 		t.Fatal("nil object should produce nil schema")

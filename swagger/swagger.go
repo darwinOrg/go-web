@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -136,6 +137,46 @@ func BuildSwaggerProps(req *ExportSwaggerRequest) spec.SwaggerProps {
 	}
 }
 
+var (
+	ginPathParamRe = regexp.MustCompile(`[:*]([a-zA-Z0-9_]+)`)
+	openApiParamRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
+)
+
+// buildApiUrl 拼接 BasePath 与 RelativePath，合并多余斜杠，并把 gin 风格参数(:id、*filepath)转为 OpenAPI 风格({id})。
+func buildApiUrl(basePath, relativePath string) string {
+	url := strings.TrimSuffix(basePath, "/")
+	if relativePath != "" {
+		if !strings.HasPrefix(relativePath, "/") {
+			url += "/"
+		}
+		url += relativePath
+	}
+	for strings.Contains(url, "//") {
+		url = strings.ReplaceAll(url, "//", "/")
+	}
+	if url == "" {
+		url = "/"
+	}
+	return ginPathParamRe.ReplaceAllString(url, "{$1}")
+}
+
+// buildPathParameters 为路径中的 {name} 参数生成必填的 path 参数声明（Swagger 2.0 要求）。
+func buildPathParameters(url string) []spec.Parameter {
+	var parameters []spec.Parameter
+	seen := map[string]bool{}
+	for _, match := range openApiParamRe.FindAllStringSubmatch(url, -1) {
+		name := match[1]
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		p := *spec.PathParam(name)
+		p.Type = "string"
+		parameters = append(parameters, p)
+	}
+	return parameters
+}
+
 func buildApiPaths(requestApis []*wrapper.RequestApi) *spec.Paths {
 	paths := map[string]spec.PathItem{}
 
@@ -143,16 +184,15 @@ func buildApiPaths(requestApis []*wrapper.RequestApi) *spec.Paths {
 		if api == nil {
 			continue
 		}
-		url := fmt.Sprintf("%s/%s", api.BasePath, api.RelativePath)
-		url = strings.ReplaceAll(url, "//", "/")
+		url := buildApiUrl(api.BasePath, api.RelativePath)
 
-		var parameters []spec.Parameter
+		parameters := buildPathParameters(url)
 		if api.RequestObject != nil {
 			tpe := reflect.TypeOf(api.RequestObject)
 			if strings.EqualFold(api.Method, http.MethodGet) {
-				parameters = buildGetParameters(tpe)
+				parameters = append(parameters, buildGetParameters(tpe)...)
 			} else {
-				parameters = buildPostParameters(tpe)
+				parameters = append(parameters, buildPostParameters(tpe)...)
 			}
 		}
 
