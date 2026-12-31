@@ -3,12 +3,14 @@ package wrapper
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/darwinOrg/go-web/schema"
+	"github.com/gin-gonic/gin"
 )
 
 // AiTool 描述一个导出给大模型调用的接口工具。
@@ -41,6 +43,23 @@ func GetOpenApiSchema() json.RawMessage {
 	tools := append([]*AiTool(nil), ExportedAiTools...)
 	aiToolMu.RUnlock()
 	return BuildOpenApiSchema(tools)
+}
+
+// AiToolSchemaPath 是引擎默认注册的 AI 工具 schema 接口路径。
+const AiToolSchemaPath = "/api/aitool/schemas"
+
+// registerAiToolSchemaRoute 注册 GET /api/aitool/schemas，
+// 把当前已导出 AI 工具的 OpenAPI 3.0.3 文档原样返回（字节与 GetOpenApiSchema() 一致）。
+//
+// 该接口注册在引擎上而非 RequestHolder 处理链上，因此**不经过**登录 / 角色 / 产品校验，
+// 任何能访问该服务的人都能拿到接口清单与入参结构。如需鉴权，请在业务侧自行加中间件
+// 或改用 NewEngine 之外的引擎自行注册。
+//
+// 由 NewEngine 自动调用；业务方不要再注册同名路由，否则 gin 会因路由重复而 panic。
+func registerAiToolSchemaRoute(e *gin.Engine) {
+	e.GET(AiToolSchemaPath, func(c *gin.Context) {
+		c.Data(http.StatusOK, "application/json; charset=utf-8", GetOpenApiSchema())
+	})
 }
 
 // BuildOpenApiSchema 将 AiTool 列表组装为标准 OpenAPI 3.0.3 文档。

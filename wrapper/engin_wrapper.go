@@ -33,6 +33,8 @@ func NewEngine(middlewares ...gin.HandlerFunc) *gin.Engine {
 	e.NoMethod(func(c *gin.Context) {
 		log.Printf("405 Method Not Allowed: uri: %s, method: %s", c.Request.URL.Path, c.Request.Method)
 	})
+	// 默认暴露 AI 工具的 OpenAPI schema；放在 Use 之后注册以复用引擎中间件。
+	registerAiToolSchemaRoute(e)
 
 	return e
 }

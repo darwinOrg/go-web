@@ -2,6 +2,8 @@ package wrapper
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"sync"
@@ -1111,5 +1113,84 @@ func TestExportAiToolKeepsDistinctRoutesWithSameOpenApiPath(t *testing.T) {
 	exportAiTool(litApi)
 	if got := exportedAiToolCount(); got != 2 {
 		t.Fatalf("re-export should not duplicate, got %d", got)
+	}
+}
+
+// ---- 默认 schema 接口：GET /api/aitool/schemas ----
+
+func TestNewEngineRegistersAiToolSchemaRoute(t *testing.T) {
+	resetAiToolStateForTest(t)
+	gin.SetMode(gin.TestMode)
+
+	// 不带中间件构造，避免依赖 monitor 等外部初始化。
+	engine := NewEngine()
+
+	// 无导出工具时 paths 应为空对象。
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, AiToolSchemaPath, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		t.Errorf("Content-Type = %q", ct)
+	}
+	var empty struct {
+		OpenAPI string         `json:"openapi"`
+		Paths   map[string]any `json:"paths"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &empty); err != nil {
+		t.Fatalf("响应不是合法 JSON: %v (%s)", err, w.Body.String())
+	}
+	if empty.OpenAPI != "3.0.3" || len(empty.Paths) != 0 {
+		t.Errorf("无工具时应返回空 paths: %s", w.Body.String())
+	}
+
+	// 导出工具后，接口内容必须与 GetOpenApiSchema() 字节一致。
+	group := engine.Group("/api")
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:  group,
+		RelativePath: "exposed",
+		Remark:       "导出",
+		AiToolName:   "route_exposed_post",
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+
+	w = httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodGet, AiToolSchemaPath, nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got, want := w.Body.String(), string(GetOpenApiSchema()); got != want {
+		t.Errorf("响应与 GetOpenApiSchema() 不一致:\n got: %s\nwant: %s", got, want)
+	}
+	if !strings.Contains(w.Body.String(), "/api/exposed") {
+		t.Errorf("响应未包含已导出接口: %s", w.Body.String())
+	}
+
+	// 只注册 GET：其它方法应命中 NoMethod(405)，而不是被当作合法路由。
+	w = httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, AiToolSchemaPath, nil))
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST 状态码 = %d, want 405", w.Code)
+	}
+}
+
+func TestDefaultEngineRegistersAiToolSchemaRoute(t *testing.T) {
+	resetAiToolStateForTest(t)
+	gin.SetMode(gin.TestMode)
+
+	// DefaultEngine 会带上默认中间件（含 Monitor），此处只验证路由已注册。
+	engine := DefaultEngine()
+	var found bool
+	for _, r := range engine.Routes() {
+		if r.Method == http.MethodGet && r.Path == AiToolSchemaPath {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("DefaultEngine 未注册 %s %s，实际路由: %v", http.MethodGet, AiToolSchemaPath, engine.Routes())
 	}
 }
