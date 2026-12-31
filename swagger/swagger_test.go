@@ -1,0 +1,171 @@
+package swagger
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/darwinOrg/go-web/wrapper"
+	"github.com/gin-gonic/gin"
+	"github.com/go-openapi/spec"
+)
+
+type swaggerEmbedded struct {
+	Sex int `json:"sex" binding:"required" remark:"性别"`
+}
+
+type swaggerUserReq struct {
+	swaggerEmbedded
+	Name string `json:"name" binding:"required" title:"名称" remark:"用户名称"`
+	Age  int    `json:"age" remark:"年龄"`
+}
+
+type swaggerUserResp struct {
+	LogUrl string `json:"logUrl" remark:"日志地址"`
+}
+
+func TestBuildSwaggerProps(t *testing.T) {
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{
+				Method:         "GET",
+				BasePath:       "/test",
+				RelativePath:   "get",
+				Remark:         "测试get接口",
+				RequestObject:  &swaggerUserReq{},
+				ResponseObject: &swaggerUserResp{},
+			},
+			{
+				Method:         "POST",
+				BasePath:       "/test",
+				RelativePath:   "post",
+				Remark:         "测试post接口",
+				RequestObject:  &swaggerUserReq{},
+				ResponseObject: &swaggerUserResp{},
+			},
+		},
+	})
+
+	if props.Swagger != "2.0" {
+		t.Errorf("swagger = %s, want 2.0", props.Swagger)
+	}
+	if props.Info == nil || props.Info.Title != "接口文档" || props.Info.Version != "v1.0.0" {
+		t.Errorf("default info wrong: %+v", props.Info)
+	}
+	if props.Paths == nil || len(props.Paths.Paths) != 2 {
+		t.Fatalf("paths wrong: %+v", props.Paths)
+	}
+
+	getItem, ok := props.Paths.Paths["/test/get"]
+	if !ok || getItem.Get == nil {
+		t.Fatalf("missing GET /test/get, paths: %+v", props.Paths.Paths)
+	}
+	if getItem.Get.Summary != "测试get接口" {
+		t.Errorf("get summary = %s", getItem.Get.Summary)
+	}
+	params := map[string]spec.Parameter{}
+	for _, p := range getItem.Get.Parameters {
+		params[p.Name] = p
+	}
+	if p, ok := params["name"]; !ok || p.Type != "string" || !p.Required || p.Description != "用户名称" {
+		t.Errorf("get name parameter wrong: %+v", params["name"])
+	}
+	if p, ok := params["sex"]; !ok || p.Type != "integer" || !p.Required {
+		t.Errorf("embedded sex parameter wrong: %+v", params["sex"])
+	}
+
+	postItem, ok := props.Paths.Paths["/test/post"]
+	if !ok || postItem.Post == nil {
+		t.Fatalf("missing POST /test/post, paths: %+v", props.Paths.Paths)
+	}
+	if len(postItem.Post.Parameters) != 1 || postItem.Post.Parameters[0].In != "body" || !postItem.Post.Parameters[0].Required {
+		t.Fatalf("post body parameter wrong: %+v", postItem.Post.Parameters)
+	}
+	bodySchema := postItem.Post.Parameters[0].Schema
+	if bodySchema == nil || bodySchema.Properties["name"].Description != "用户名称" || bodySchema.Properties["name"].Title != "名称" {
+		t.Errorf("post body schema wrong: %+v", bodySchema)
+	}
+	resp, ok := postItem.Post.Responses.StatusCodeResponses[http.StatusOK]
+	if !ok || resp.Schema == nil || resp.Schema.Properties["logUrl"].Description != "日志地址" {
+		t.Errorf("post response schema wrong: %+v", postItem.Post.Responses)
+	}
+}
+
+type swaggerNode struct {
+	Name string       `json:"name"`
+	Next *swaggerNode `json:"next"`
+}
+
+func TestCreateSchemaForObject(t *testing.T) {
+	if CreateSchemaForObject(nil) != nil {
+		t.Fatal("nil object should produce nil schema")
+	}
+	schema := CreateSchemaForObject(&swaggerNode{})
+	if schema == nil || schema.Properties["name"].Type[0] != "string" {
+		t.Fatalf("root schema wrong: %+v", schema)
+	}
+	if next, ok := schema.Properties["next"]; !ok || next.Type[0] != "object" {
+		t.Errorf("self reference should stop recursion, got: %+v", schema.Properties["next"])
+	}
+}
+
+func TestExposeGinSwagger(t *testing.T) {
+	oldApis := wrapper.RequestApis
+	wrapper.RequestApis = []*wrapper.RequestApi{
+		{Method: "GET", BasePath: "/test", RelativePath: "get", Remark: "测试get接口", RequestObject: &swaggerUserReq{}},
+	}
+	defer func() { wrapper.RequestApis = oldApis }()
+
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	ExposeGinSwagger(engine)
+
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/swagger/doc.json", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("doc.json status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("doc.json invalid json: %v", err)
+	}
+	if doc["swagger"] != "2.0" {
+		t.Errorf("doc swagger = %v", doc["swagger"])
+	}
+	paths, _ := doc["paths"].(map[string]any)
+	if _, ok := paths["/test/get"]; !ok {
+		t.Errorf("missing /test/get in doc.json paths: %v", paths)
+	}
+}
+
+func TestExportSwaggerFile(t *testing.T) {
+	oldApis := wrapper.RequestApis
+	wrapper.RequestApis = nil
+	defer func() { wrapper.RequestApis = oldApis }()
+
+	if got := ExportSwaggerFile(&ExportSwaggerRequest{OutDir: t.TempDir()}); got != "" {
+		t.Errorf("expected empty result when no APIs, got %s", got)
+	}
+
+	outDir := t.TempDir()
+	filename := ExportSwaggerFile(&ExportSwaggerRequest{
+		OutDir: outDir,
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "GET", BasePath: "/test", RelativePath: "get", RequestObject: &swaggerUserReq{}},
+		},
+	})
+	if filename != filepath.Join(outDir, "openapi.json") {
+		t.Fatalf("filename = %s", filename)
+	}
+	content, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatalf("read exported file: %v", err)
+	}
+	if !strings.Contains(string(content), `"swagger": "2.0"`) || !strings.Contains(string(content), `/test/get`) {
+		t.Errorf("exported file content unexpected: %s", content)
+	}
+}
