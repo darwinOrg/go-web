@@ -2,12 +2,11 @@ package wrapper
 
 import (
 	"encoding/json"
-	"maps"
-	"reflect"
 	"regexp"
 	"strings"
 	"sync"
-	"time"
+
+	"github.com/darwinOrg/go-web/schema"
 )
 
 // AiTool 描述一个导出给大模型调用的接口工具。
@@ -82,7 +81,7 @@ func exportAiTool(api *RequestApi) {
 	fullPath := joinApiPath(api.BasePath, api.RelativePath)
 	openApiPath := ginPathToOpenApi(fullPath)
 	name := toolName(api.Method, fullPath)
-	schema := buildObjectSchema(api.RequestObject, 3)
+	objectSchema := schema.BuildObjectSchema(api.RequestObject, 3)
 
 	operation := map[string]any{
 		"operationId": name,
@@ -91,19 +90,19 @@ func exportAiTool(api *RequestApi) {
 			"200": responseObj(api.ResponseObject),
 		},
 	}
-	if schema != nil {
+	if objectSchema != nil {
 		if isBodyMethod(api.Method) {
 			operation["requestBody"] = map[string]any{
 				"required": true,
-				"content":  map[string]any{"application/json": map[string]any{"schema": schema}},
+				"content":  map[string]any{"application/json": map[string]any{"schema": objectSchema}},
 			}
 		} else {
-			operation["parameters"] = parametersFromSchema(schema, "query")
+			operation["parameters"] = parametersFromSchema(objectSchema, "query")
 		}
 	}
 
 	specBytes, _ := json.Marshal(operation)
-	inputBytes, _ := json.Marshal(schema)
+	inputBytes, _ := json.Marshal(objectSchema)
 	tool := &AiTool{
 		Name:        name,
 		Description: api.Remark,
@@ -135,8 +134,8 @@ func upsertExportedAiTool(tool *AiTool) {
 func responseObj(respObj any) map[string]any {
 	resp := map[string]any{"description": "OK"}
 	if respObj != nil {
-		if schema := buildObjectSchema(respObj, 3); schema != nil {
-			resp["content"] = map[string]any{"application/json": map[string]any{"schema": schema}}
+		if objectSchema := schema.BuildObjectSchema(respObj, 3); objectSchema != nil {
+			resp["content"] = map[string]any{"application/json": map[string]any{"schema": objectSchema}}
 		}
 	}
 	return resp
@@ -196,120 +195,4 @@ func isBodyMethod(method string) bool {
 		return true
 	}
 	return false
-}
-
-// ---- schema builder ----
-
-var timeType = reflect.TypeOf(time.Time{})
-
-// buildObjectSchema 把请求/响应对象构建为 JSON Schema（{"type":"object", ...}）。
-func buildObjectSchema(obj any, depth int) map[string]any {
-	t := reflect.TypeOf(obj)
-	for t != nil && t.Kind() == reflect.Ptr {
-		t = t.Elem()
-	}
-	if t == nil || t.Kind() != reflect.Struct || t == timeType {
-		return nil
-	}
-	return structSchema(t, depth, map[reflect.Type]bool{})
-}
-
-// structSchema 构建结构体 schema；visiting 记录递归路径上的类型，防止自引用无限递归。
-func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool) map[string]any {
-	properties := map[string]any{}
-	var required []string
-
-	visiting[t] = true
-	defer delete(visiting, t)
-
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-
-		// 匿名嵌入的结构体字段展平到当前层，required 一并合并。
-		// 需在 IsExported 判断前处理：嵌入类型本身可能未导出，但其导出字段会被 JSON 提升。
-		ft := field.Type
-		for ft.Kind() == reflect.Ptr {
-			ft = ft.Elem()
-		}
-		if field.Anonymous && ft.Kind() == reflect.Struct && ft != timeType {
-			if !visiting[ft] && depth > 0 {
-				embed := structSchema(ft, depth, visiting)
-				maps.Copy(properties, embed["properties"].(map[string]any))
-				if req, ok := embed["required"].([]string); ok {
-					required = append(required, req...)
-				}
-			}
-			continue
-		}
-
-		if !field.IsExported() {
-			continue
-		}
-
-		name := fieldName(field)
-		if name == "" || name == "-" {
-			continue
-		}
-		prop := fieldSchema(field.Type, depth, visiting)
-		if remark := field.Tag.Get("remark"); remark != "" {
-			prop["description"] = remark
-		}
-		if title := field.Tag.Get("title"); title != "" {
-			prop["title"] = title
-		}
-		properties[name] = prop
-		if binding := field.Tag.Get("binding"); strings.Contains(binding, "required") {
-			required = append(required, name)
-		}
-	}
-
-	schema := map[string]any{"type": "object", "properties": properties}
-	if len(required) > 0 {
-		schema["required"] = required
-	}
-	return schema
-}
-
-func fieldName(field reflect.StructField) string {
-	if tag := field.Tag.Get("form"); tag != "" && tag != "-" {
-		return strings.Split(tag, ",")[0]
-	}
-	if tag := field.Tag.Get("json"); tag != "" && tag != "-" {
-		return strings.Split(tag, ",")[0]
-	}
-	return field.Name
-}
-
-func fieldSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool) map[string]any {
-	if depth <= 0 {
-		return map[string]any{"type": "object"}
-	}
-	for t.Kind() == reflect.Ptr {
-		t = t.Elem()
-	}
-	if t == timeType {
-		return map[string]any{"type": "string", "format": "date-time"}
-	}
-	switch t.Kind() {
-	case reflect.String:
-		return map[string]any{"type": "string"}
-	case reflect.Bool:
-		return map[string]any{"type": "boolean"}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return map[string]any{"type": "integer"}
-	case reflect.Float32, reflect.Float64:
-		return map[string]any{"type": "number"}
-	case reflect.Slice, reflect.Array:
-		return map[string]any{"type": "array", "items": fieldSchema(t.Elem(), depth-1, visiting)}
-	case reflect.Map:
-		return map[string]any{"type": "object", "additionalProperties": fieldSchema(t.Elem(), depth-1, visiting)}
-	case reflect.Struct:
-		if visiting[t] { // 自引用：停止递归，留空对象
-			return map[string]any{"type": "object"}
-		}
-		return structSchema(t, depth-1, visiting)
-	default:
-		return map[string]any{"type": "object"}
-	}
 }

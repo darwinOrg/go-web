@@ -1,0 +1,128 @@
+package schema
+
+import (
+	"reflect"
+	"testing"
+	"time"
+)
+
+type sharedEmbedded struct {
+	Token string `json:"token" binding:"required" remark:"令牌" title:"Token"`
+}
+
+type sharedNode struct {
+	Name    string         `json:"name"`
+	Next    *sharedNode    `json:"next"`
+	Meta    map[string]int `json:"meta"`
+	At      time.Time      `json:"at"`
+	private int
+}
+
+type sharedReq struct {
+	sharedEmbedded
+	Code    string   `form:"code" json:"codeJson" remark:"编码"`
+	Hidden  string   `json:"-"`
+	Tags    []string `json:"tags"`
+	OmitTag string   `json:",omitempty"`
+	NoTag   bool
+}
+
+func TestBuildObjectSchema(t *testing.T) {
+	if BuildObjectSchema(nil, DefaultDepth) != nil {
+		t.Fatal("nil object should produce nil schema")
+	}
+	if got := BuildObjectSchema(&struct{}{}, 0); got["type"] != "object" || got["properties"] != nil {
+		t.Fatalf("depth 0 should produce empty object, got: %v", got)
+	}
+
+	s := BuildObjectSchema(&sharedReq{}, DefaultDepth)
+	props, _ := s["properties"].(map[string]any)
+
+	// 嵌入展平 + required 合并 + remark/title
+	token, ok := props["token"].(map[string]any)
+	if !ok || token["type"] != "string" || token["description"] != "令牌" || token["title"] != "Token" {
+		t.Errorf("embedded token wrong: %v", props["token"])
+	}
+	if required, _ := s["required"].([]string); len(required) != 1 || required[0] != "token" {
+		t.Errorf("required wrong: %v", s["required"])
+	}
+	// form 优先于 json
+	if _, ok := props["code"]; !ok {
+		t.Errorf("form tag should win over json tag: %v", props)
+	}
+	if _, ok := props["codeJson"]; ok {
+		t.Errorf("json tag should be ignored when form tag exists: %v", props)
+	}
+	// 忽略 json:"-" 与未导出字段
+	if _, ok := props["Hidden"]; ok {
+		t.Errorf("json:\"-\" field should be skipped: %v", props)
+	}
+	// 空 json tag 名与无 tag 字段均回落到首字母小写的字段名
+	if _, ok := props["omitTag"]; !ok {
+		t.Errorf("empty json tag name should fall back to field name: %v", props)
+	}
+	if _, ok := props["noTag"]; !ok {
+		t.Errorf("untagged field should use lower camel name: %v", props)
+	}
+	if tags, ok := props["tags"].(map[string]any); !ok || tags["type"] != "array" {
+		t.Errorf("slice schema wrong: %v", props["tags"])
+	}
+}
+
+func TestBuildObjectSchemaSelfRefAndSpecialTypes(t *testing.T) {
+	s := BuildObjectSchema(&sharedNode{}, DefaultDepth)
+	props, _ := s["properties"].(map[string]any)
+
+	if next, ok := props["next"].(map[string]any); !ok || next["type"] != "object" {
+		t.Errorf("self reference should stop recursion: %v", props["next"])
+	}
+	if meta, ok := props["meta"].(map[string]any); !ok || meta["type"] != "object" {
+		t.Errorf("map schema wrong: %v", props["meta"])
+	} else if ap, ok := meta["additionalProperties"].(map[string]any); !ok || ap["type"] != "integer" {
+		t.Errorf("map additionalProperties wrong: %v", meta)
+	}
+	if at, ok := props["at"].(map[string]any); !ok || at["type"] != "string" || at["format"] != "date-time" {
+		t.Errorf("time.Time schema wrong: %v", props["at"])
+	}
+	if _, ok := props["private"]; ok {
+		t.Errorf("unexported field should be skipped")
+	}
+}
+
+type recursiveSlice []recursiveSlice
+
+type recursiveMap map[string]recursiveMap
+
+func TestBuildSchemaRecursiveSliceAndMap(t *testing.T) {
+	if got := BuildSchemaForType(reflect.TypeOf(recursiveSlice{}), DefaultDepth); got["type"] != "array" {
+		t.Errorf("recursive slice root wrong: %v", got)
+	}
+	if got := BuildSchemaForType(reflect.TypeOf(recursiveMap{}), DefaultDepth); got["type"] != "object" {
+		t.Errorf("recursive map root wrong: %v", got)
+	}
+}
+
+func TestBuildSchemaForType(t *testing.T) {
+	cases := []struct {
+		name string
+		t    any
+		want string
+	}{
+		{"string", "", "string"},
+		{"bool", false, "boolean"},
+		{"int", 0, "integer"},
+		{"float", 0.0, "number"},
+		{"slice", []string{}, "array"},
+		{"map", map[string]string{}, "object"},
+		{"time", time.Time{}, "string"},
+	}
+	for _, c := range cases {
+		got := BuildSchemaForType(reflect.TypeOf(c.t), DefaultDepth)
+		if got["type"] != c.want {
+			t.Errorf("%s: type = %v, want %s", c.name, got["type"], c.want)
+		}
+	}
+	if BuildSchemaForType(nil, DefaultDepth) != nil {
+		t.Error("nil reflect.Type should produce nil schema")
+	}
+}

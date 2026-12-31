@@ -5,14 +5,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/darwinOrg/go-common/utils"
+	"github.com/darwinOrg/go-web/schema"
 	"github.com/darwinOrg/go-web/wrapper"
 	"github.com/gin-gonic/gin"
 	"github.com/go-openapi/spec"
@@ -66,7 +68,40 @@ func CreateSchemaForObject(obj any) *spec.Schema {
 	if obj == nil {
 		return nil
 	}
-	return createSchemaForType(reflect.TypeOf(obj), 0)
+	return createSchemaForType(reflect.TypeOf(obj))
+}
+
+func createSchemaForType(tpe reflect.Type) *spec.Schema {
+	if tpe == nil {
+		return nil
+	}
+	for tpe.Kind() == reflect.Pointer {
+		tpe = tpe.Elem()
+	}
+	raw := schema.BuildSchemaForType(tpe, schema.DefaultDepth)
+	if raw == nil {
+		return nil
+	}
+	s := toSpecSchema(raw)
+	if s != nil && tpe.Kind() == reflect.Struct && tpe != reflect.TypeOf(time.Time{}) {
+		s.ID = tpe.Name() + "_Body_"
+	}
+	return s
+}
+
+func toSpecSchema(raw map[string]any) *spec.Schema {
+	if raw == nil {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return nil
+	}
+	var s spec.Schema
+	if err := json.Unmarshal(b, &s); err != nil {
+		return nil
+	}
+	return &s
 }
 
 func BuildSwaggerProps(req *ExportSwaggerRequest) spec.SwaggerProps {
@@ -153,47 +188,30 @@ func buildGetParameters(tpe reflect.Type) []spec.Parameter {
 		return parameters
 	}
 
-	cnt := tpe.NumField()
-	for i := 0; i < cnt; i++ {
-		field := tpe.Field(i)
-		ftpe := field.Type
+	objSchema := schema.BuildSchemaForType(tpe, schema.DefaultDepth)
+	props, _ := objSchema["properties"].(map[string]any)
+	required := requiredSet(objSchema["required"])
 
-		if field.Anonymous {
-			params := buildGetParameters(ftpe)
+	names := make([]string, 0, len(props))
+	for name := range props {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 
-			if len(params) > 0 {
-				parameters = append(parameters, params...)
-			}
-
+	for _, name := range names {
+		prop, _ := props[name].(map[string]any)
+		if prop == nil {
 			continue
 		}
-
-		p := *spec.QueryParam(extractNameFromField(field))
-
-		for ftpe.Kind() == reflect.Pointer {
-			ftpe = ftpe.Elem()
-		}
-
-		switch ftpe.Kind() {
-		case reflect.String:
-			p.Type = "string"
-		case reflect.Bool:
-			p.Type = "boolean"
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-			p.Type = "integer"
-		case reflect.Float32, reflect.Float64:
-			p.Type = "number"
-		case reflect.Slice, reflect.Array:
-			p.Type = "array"
-		case reflect.Map:
+		typeStr, _ := prop["type"].(string)
+		if typeStr == "object" { // map / 嵌套对象不适合作为 query 参数
 			continue
-		default:
-			fmt.Printf("Unsupported field type for get parameters: %s\n", field.Type.Kind())
 		}
-
-		p.Description = extractDescriptionFromField(field)
-		p.Required = extractRequiredFlagFromField(field)
-
+		p := *spec.QueryParam(name)
+		p.Type = typeStr
+		p.Format, _ = prop["format"].(string)
+		p.Description, _ = prop["description"].(string)
+		p.Required = required[name]
 		parameters = append(parameters, p)
 	}
 
@@ -201,117 +219,18 @@ func buildGetParameters(tpe reflect.Type) []spec.Parameter {
 }
 
 func buildPostParameters(tpe reflect.Type) []spec.Parameter {
-	schema := createSchemaForType(tpe, 0)
-	bodyParam := *spec.BodyParam("body", schema)
+	bodyParam := *spec.BodyParam("body", createSchemaForType(tpe))
 	bodyParam.Required = true
 	return []spec.Parameter{bodyParam}
 }
 
-func createSchemaForType(tpe reflect.Type, depth int) *spec.Schema {
-	// 限制递归深度最大为8
-	if depth > 8 {
-		return nil
+func requiredSet(v any) map[string]bool {
+	list, _ := v.([]string)
+	set := make(map[string]bool, len(list))
+	for _, name := range list {
+		set[name] = true
 	}
-
-	for tpe.Kind() == reflect.Pointer {
-		tpe = tpe.Elem()
-	}
-
-	schema := &spec.Schema{}
-	switch tpe.Kind() {
-	case reflect.String:
-		schema.Type = []string{"string"}
-	case reflect.Bool:
-		schema.Type = []string{"boolean"}
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		schema.Type = []string{"integer"}
-	case reflect.Float32, reflect.Float64:
-		schema.Type = []string{"number"}
-	case reflect.Slice, reflect.Array:
-		elemType := tpe.Elem()
-		itemSchema := createSchemaForType(elemType, depth+1)
-		schema.Type = []string{"array"}
-		schema.Items = &spec.SchemaOrArray{Schema: itemSchema}
-	case reflect.Map:
-		valueType := tpe.Elem()
-		valueSchema := createSchemaForType(valueType, depth+1)
-		schema.Type = []string{"object"}
-		schema.AdditionalProperties = &spec.SchemaOrBool{
-			Allows: true,
-			Schema: valueSchema,
-		}
-	case reflect.Struct:
-		schema.ID = tpe.Name() + "_Body_"
-		schema.Properties = make(map[string]spec.Schema)
-		schema.Required = make([]string, 0)
-		cnt := tpe.NumField()
-
-		for i := 0; i < cnt; i++ {
-			field := tpe.Field(i)
-
-			if field.Anonymous {
-				ftpe := field.Type
-
-				for ftpe.Kind() == reflect.Pointer {
-					ftpe = ftpe.Elem()
-				}
-
-				if ftpe.Kind() != reflect.Struct {
-					continue
-				}
-
-				embedSchema := createSchemaForType(ftpe, depth+1)
-				if embedSchema != nil {
-					maps.Copy(schema.Properties, embedSchema.Properties)
-
-					if len(embedSchema.Required) > 0 {
-						schema.Required = append(schema.Required, embedSchema.Required...)
-					}
-				}
-
-				continue
-			}
-
-			fieldTypeStr := field.Type.String()
-			fieldTypeStr = strings.TrimPrefix(fieldTypeStr, "[]")
-			fieldTypeStr = strings.TrimPrefix(fieldTypeStr, "*")
-
-			var property *spec.Schema
-
-			tpeStr := tpe.String()
-			tpeStr = strings.TrimPrefix(tpeStr, "*")
-
-			// 如果有结构体类型名称和字段名称相同，则不再递归，以免无限递归
-			if tpeStr == fieldTypeStr {
-				property = &spec.Schema{}
-
-				switch field.Type.Kind() {
-				case reflect.Slice, reflect.Array:
-					property.Type = []string{"array"}
-				default:
-					property.Type = []string{"object"}
-				}
-			} else {
-				property = createSchemaForType(field.Type, depth+1)
-				if property == nil {
-					continue
-				}
-			}
-
-			property.Title = extractTitleFromField(field)
-			property.Description = extractDescriptionFromField(field)
-			fieldName := extractNameFromField(field)
-			schema.Properties[fieldName] = *property
-
-			if extractRequiredFlagFromField(field) {
-				schema.Required = append(schema.Required, fieldName)
-			}
-		}
-	default:
-		fmt.Printf("Unsupported field type: %s\n", tpe.Kind())
-	}
-
-	return schema
+	return set
 }
 
 func buildResponses(api *wrapper.RequestApi) *spec.Responses {
@@ -327,36 +246,6 @@ func buildResponses(api *wrapper.RequestApi) *spec.Responses {
 			},
 		},
 	}
-}
-
-func extractNameFromField(field reflect.StructField) string {
-	jsonTag := field.Tag.Get("json")
-	if jsonTag != "" && jsonTag != "-" {
-		if strings.Contains(jsonTag, ",") {
-			return jsonTag[:strings.Index(jsonTag, ",")]
-		} else {
-			return jsonTag
-		}
-	} else {
-		if len(field.Name) == 1 {
-			return strings.ToLower(field.Name)
-		}
-
-		return strings.ToLower(field.Name[0:1]) + field.Name[1:]
-	}
-}
-
-func extractTitleFromField(field reflect.StructField) string {
-	return field.Tag.Get("title")
-}
-
-func extractRequiredFlagFromField(field reflect.StructField) bool {
-	bindingTag := field.Tag.Get("binding")
-	return bindingTag != "" && strings.Contains(bindingTag, "required")
-}
-
-func extractDescriptionFromField(field reflect.StructField) string {
-	return field.Tag.Get("remark")
 }
 
 func saveToFile(swaggerProps spec.SwaggerProps, filename string) {

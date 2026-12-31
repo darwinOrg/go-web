@@ -7,6 +7,7 @@ import (
 	"time"
 
 	dgctx "github.com/darwinOrg/go-common/context"
+	"github.com/darwinOrg/go-web/schema"
 	"github.com/gin-gonic/gin"
 )
 
@@ -161,23 +162,23 @@ func TestExportAiToolGet(t *testing.T) {
 }
 
 func TestBuildObjectSchemaEnhancements(t *testing.T) {
-	schema := buildObjectSchema(&aiEnhancedReq{}, 3)
-	props := schema["properties"].(map[string]any)
+	objSchema := schema.BuildObjectSchema(&aiEnhancedReq{}, 3)
+	props := objSchema["properties"].(map[string]any)
 
 	// 匿名嵌入展平，required 合并
 	token, ok := props["token"].(map[string]any)
 	if !ok || token["type"] != "string" || token["description"] != "令牌" || token["title"] != "Token" {
 		t.Errorf("embedded token schema wrong: %v", props["token"])
 	}
-	if required, _ := schema["required"].([]string); len(required) != 1 || required[0] != "token" {
-		t.Errorf("embedded required not merged: %v", schema["required"])
+	if required, _ := objSchema["required"].([]string); len(required) != 1 || required[0] != "token" {
+		t.Errorf("embedded required not merged: %v", objSchema["required"])
 	}
 	// form tag 优先于 json tag
 	if _, ok := props["code"]; !ok {
 		t.Errorf("form tag should win over json tag: %v", props)
 	}
 
-	self := buildObjectSchema(&aiSelfRef{}, 3)
+	self := schema.BuildObjectSchema(&aiSelfRef{}, 3)
 	sp := self["properties"].(map[string]any)
 	if next, ok := sp["next"].(map[string]any); !ok || next["type"] != "object" {
 		t.Errorf("self reference should stop recursion: %v", sp["next"])
