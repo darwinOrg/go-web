@@ -21,23 +21,16 @@ type AiTool struct {
 }
 
 var (
-	aiToolExportEnabled bool
-	aiToolMu            sync.RWMutex
+	aiToolMu sync.RWMutex
 
 	// ExportedAiTools 已导出的 AI 工具列表，外部可直接读取。
-	// 由 RegisterAiTools 开启导出后自动维护，写入采用 copy-on-write；
+	// 由 ExportAiTool=true 的接口自动维护，写入采用 copy-on-write；
 	// 并发读取建议使用 GetOpenApiSchema（内部加锁）或自行同步。
 	ExportedAiTools []*AiTool
 )
 
-// RegisterAiTools 开启 AI 工具导出，并补导出已标记 ExportAiTool 的接口。
-// 重复调用会按当前 RequestApis 重建 ExportedAiTools。
+// RegisterAiTools 补导出 RequestApis 中已标记 ExportAiTool 的接口，可重复调用（按名称去重）。
 func RegisterAiTools() {
-	aiToolMu.Lock()
-	aiToolExportEnabled = true
-	ExportedAiTools = nil
-	aiToolMu.Unlock()
-
 	for _, api := range RequestApis {
 		exportAiTool(api)
 	}
@@ -85,12 +78,6 @@ func exportAiTool(api *RequestApi) {
 	if api == nil || !api.ExportAiTool || api.RequestObject == nil {
 		return
 	}
-	aiToolMu.RLock()
-	enabled := aiToolExportEnabled
-	aiToolMu.RUnlock()
-	if !enabled {
-		return
-	}
 
 	fullPath := joinApiPath(api.BasePath, api.RelativePath)
 	openApiPath := ginPathToOpenApi(fullPath)
@@ -126,9 +113,7 @@ func exportAiTool(api *RequestApi) {
 		InputSchema: inputBytes,
 	}
 	aiToolMu.Lock()
-	if aiToolExportEnabled {
-		upsertExportedAiTool(tool)
-	}
+	upsertExportedAiTool(tool)
 	aiToolMu.Unlock()
 }
 

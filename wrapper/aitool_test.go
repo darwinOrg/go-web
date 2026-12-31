@@ -47,14 +47,12 @@ func resetAiToolStateForTest(t *testing.T) {
 	oldApis := RequestApis
 	RequestApis = nil
 	aiToolMu.Lock()
-	oldEnabled, oldTools := aiToolExportEnabled, ExportedAiTools
-	aiToolExportEnabled = false
+	oldTools := ExportedAiTools
 	ExportedAiTools = nil
 	aiToolMu.Unlock()
 	t.Cleanup(func() {
 		RequestApis = oldApis
 		aiToolMu.Lock()
-		aiToolExportEnabled = oldEnabled
 		ExportedAiTools = oldTools
 		aiToolMu.Unlock()
 	})
@@ -79,7 +77,6 @@ func exportedAiToolCount() int {
 
 func TestExportAiToolPost(t *testing.T) {
 	resetAiToolStateForTest(t)
-	RegisterAiTools()
 
 	exportAiTool(&RequestApi{
 		Method:         "POST",
@@ -128,7 +125,6 @@ func TestExportAiToolPost(t *testing.T) {
 
 func TestExportAiToolGet(t *testing.T) {
 	resetAiToolStateForTest(t)
-	RegisterAiTools()
 
 	exportAiTool(&RequestApi{
 		Method:         "GET",
@@ -199,7 +195,7 @@ func TestBuildObjectSchemaEnhancements(t *testing.T) {
 	}
 }
 
-func TestExportAiToolRequiresRegistration(t *testing.T) {
+func TestExportAiToolOnlyFlaggedAndDedup(t *testing.T) {
 	resetAiToolStateForTest(t)
 	flagged := &RequestApi{
 		Method:        "GET",
@@ -213,22 +209,20 @@ func TestExportAiToolRequiresRegistration(t *testing.T) {
 		flagged,
 	}
 
-	// 未调用 RegisterAiTools 时，即使 ExportAiTool=true 也不导出
-	exportAiTool(flagged)
+	exportAiTool(RequestApis[0])
 	if exportedAiToolCount() != 0 {
-		t.Fatalf("export should be disabled before registration, got: %v", ExportedAiTools)
+		t.Fatalf("unflagged api should not be exported, got: %v", ExportedAiTools)
 	}
 
-	// 注册后仅导出 ExportAiTool=true 的接口
-	RegisterAiTools()
+	exportAiTool(flagged)
 	if exportedAiToolCount() != 1 {
-		t.Fatalf("expected only 1 exported tool, got: %v", ExportedAiTools)
+		t.Fatalf("flagged api should be exported, got: %v", ExportedAiTools)
 	}
 	if _, ok := exportedAiTool("public_enabled_get"); !ok {
 		t.Fatalf("flagged api should be exported, got: %v", ExportedAiTools)
 	}
 
-	// 重复导出与重复注册均不产生重复项
+	// 重复导出与 RegisterAiTools 补导出均不产生重复项
 	exportAiTool(flagged)
 	RegisterAiTools()
 	if exportedAiToolCount() != 1 {
@@ -238,7 +232,6 @@ func TestExportAiToolRequiresRegistration(t *testing.T) {
 
 func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
 	resetAiToolStateForTest(t)
-	RegisterAiTools()
 
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -304,7 +297,6 @@ func TestGetOpenApiSchema(t *testing.T) {
 		t.Fatalf("expected empty paths, schema: %s, err: %v", raw, err)
 	}
 
-	RegisterAiTools()
 	exportAiTool(&RequestApi{
 		Method:        "POST",
 		BasePath:      "/public",
