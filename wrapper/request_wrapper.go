@@ -68,23 +68,6 @@ type RequestApi struct {
 	AiTool *AiToolConfig
 }
 
-// AiToolConfig 声明一个接口如何导出为 AI 工具。
-//
-// 用指针而不是平铺字段的原因：导出与否本身需要「未配置」这个状态，
-// 用 nil 表达最直接；同时后续新增声明项不必再往 RequestHolder 上摊平字段。
-type AiToolConfig struct {
-	// Name 工具名，必填。需自行满足模型侧约束（如 ≤64 字符、[a-zA-Z0-9_-]）。
-	// 为空（TrimSpace 后）时该接口不导出。
-	Name string
-
-	// ReadOnly 声明该接口是否只读（无副作用），供 MCP 客户端做风险提示。
-	//
-	// 三态：nil = 未声明，消费方按 HTTP 方法推断（通常是 GET 视为只读）；
-	// 非 nil = 业务方显式声明，因为只读与否无法从方法可靠推断——
-	// POST 可能是纯查询，GET 也可能有副作用。
-	ReadOnly *bool
-}
-
 type RequestHolder[T any, V any] struct {
 	*gin.RouterGroup
 	Remark           string
@@ -97,10 +80,10 @@ type RequestHolder[T any, V any] struct {
 	NonLogin         bool
 	NotLogSQL        bool
 	EnableTracer     bool
+	SlowThreshold    time.Duration
 	// AiTool 非 nil 即导出为 AI 工具；Name 为空时同样不导出。
-	AiTool        *AiToolConfig
-	SlowThreshold time.Duration
-	BizHandler    HandlerFunc[T, V]
+	AiTool     *AiToolConfig
+	BizHandler HandlerFunc[T, V]
 }
 
 type EmptyRequest struct{}
