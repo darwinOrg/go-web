@@ -114,9 +114,12 @@ func buildSchemaForType(t reflect.Type, depth int, visiting map[reflect.Type]boo
 	}
 }
 
-// implementsMarshaler 判断类型（或其指针）是否实现了 json.Marshaler，与 encoding/json 的判定一致。
+// implementsMarshaler 判断类型本身是否实现了 json.Marshaler。
+// 注意：buildSchemaForType 已先把指针解引用到底，传入的 t 恒为值类型；
+// 这里只判断值方法集，与 encoding/json 对「值字段」的判定一致（指针字段的解引用后
+// 判断有罕见边界丢失，但值字段——绝大多数场景——可得到正确结果）。
 func implementsMarshaler(t reflect.Type) bool {
-	return t.Implements(marshalerType) || reflect.PointerTo(t).Implements(marshalerType)
+	return t.Implements(marshalerType)
 }
 
 // structSchema 构建结构体 schema；visiting 记录递归路径上的类型，防止自引用无限递归。

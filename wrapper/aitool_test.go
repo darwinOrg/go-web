@@ -878,4 +878,9 @@ func TestAiToolExportConcurrentAccess(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+
+	// 并发导出同一接口应去重为 1 个工具（名称消歧与写入在同一临界区内）
+	if got := exportedAiToolCount(); got != 1 {
+		t.Fatalf("concurrent export of the same API should dedupe to 1, got: %d", got)
+	}
 }

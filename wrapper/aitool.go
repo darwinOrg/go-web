@@ -75,7 +75,7 @@ func exportAiTool(api *RequestApi) {
 
 	fullPath := joinApiPath(api.BasePath, api.RelativePath)
 	openApiPath := ginPathToOpenApi(fullPath)
-	name := uniqueToolName(toolName(api.Method, fullPath), api.Method, openApiPath)
+	baseName := toolName(api.Method, fullPath)
 	// body 走 JSON 绑定（json tag），其余方法走 query/form 绑定（form tag）。
 	bodyMethod := isBodyMethod(api.Method)
 	tagPriority := schema.TagFormFirst
@@ -85,7 +85,7 @@ func exportAiTool(api *RequestApi) {
 	objectSchema := schema.BuildObjectSchemaWithTags(api.RequestObject, schema.DefaultDepth, tagPriority)
 
 	operation := map[string]any{
-		"operationId": name,
+		"operationId": baseName,
 		"summary":     api.Remark,
 		"responses": map[string]any{
 			"200": responseObj(api.ResponseObject),
@@ -112,6 +112,12 @@ func exportAiTool(api *RequestApi) {
 	inputSchema := buildInputSchema(objectSchema, bodyMethod, parameters)
 	specBytes, _ := json.Marshal(operation)
 	inputBytes, _ := json.Marshal(inputSchema)
+
+	// 名称消歧与去重写入须在同一写锁临界区内完成，避免并发导出同一新接口时重复追加。
+	aiToolMu.Lock()
+	name := uniqueToolNameLocked(baseName, api.Method, openApiPath)
+	operation["operationId"] = name
+	specBytes, _ = json.Marshal(operation)
 	tool := &AiTool{
 		Name:        name,
 		Description: api.Remark,
@@ -120,17 +126,13 @@ func exportAiTool(api *RequestApi) {
 		OpenApiSpec: specBytes,
 		InputSchema: inputBytes,
 	}
-	aiToolMu.Lock()
 	upsertExportedAiTool(tool)
 	aiToolMu.Unlock()
 }
 
-// uniqueToolName 为工具名消歧：同一接口(method+path)重复导出时沿用原名，
-// 不同接口撞名时追加序号，避免后注册的接口覆盖已有接口。
-func uniqueToolName(name, method, path string) string {
-	aiToolMu.RLock()
-	defer aiToolMu.RUnlock()
-
+// uniqueToolNameLocked 在持有 aiToolMu 写锁时计算消歧工具名：
+// 同一接口(method+path)沿用原名，不同接口撞名时追加 _2、_3 序号。
+func uniqueToolNameLocked(name, method, path string) string {
 	used := make(map[string]bool, len(ExportedAiTools))
 	for _, existing := range ExportedAiTools {
 		if existing == nil {

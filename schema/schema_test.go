@@ -286,6 +286,32 @@ func TestBuildSchemaSpecialJSONTypes(t *testing.T) {
 	}
 }
 
+type sharedPtrRecvMarshal int
+
+func (v *sharedPtrRecvMarshal) MarshalJSON() ([]byte, error) { return []byte(`"PTR"`), nil }
+
+type sharedValRecvMarshal int
+
+func (v sharedValRecvMarshal) MarshalJSON() ([]byte, error) { return []byte(`"VAL"`), nil }
+
+type sharedMarshalMixReq struct {
+	PtrField sharedPtrRecvMarshal `json:"ptrField"` // 指针接收者：值字段走默认序列化
+	ValField sharedValRecvMarshal `json:"valField"` // 值接收者：自定义序列化，类型不可静态推断
+}
+
+func TestBuildSchemaMarshalerReceivers(t *testing.T) {
+	props, _ := BuildObjectSchema(&sharedMarshalMixReq{}, DefaultDepth)["properties"].(map[string]any)
+
+	// 指针接收者的值字段不实现 Marshaler，应回落到默认整数序列化
+	if got := props["ptrField"].(map[string]any); got["type"] != "integer" {
+		t.Errorf("ptr-receiver value field should fall back to default integer, got: %v", got)
+	}
+	// 值接收者实现了 Marshaler，输出类型无法静态推断，用不约束的 {}
+	if got := props["valField"].(map[string]any); len(got) != 0 {
+		t.Errorf("value-receiver marshaler field should be unconstrained, got: %v", got)
+	}
+}
+
 func TestBuildSchemaForType(t *testing.T) {
 	cases := []struct {
 		name string
