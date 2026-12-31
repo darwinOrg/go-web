@@ -22,6 +22,11 @@ type AiTool struct {
 	OpenApiSpec json.RawMessage // 单接口的 OpenAPI operation 定义
 	InputSchema json.RawMessage // 请求参数 JSON Schema，可直接作为 function tool / MCP 工具的 inputSchema
 
+	// ReadOnly 表示该接口是否只读（无副作用），可直接映射到 MCP 的 annotations.readOnlyHint。
+	// nil 表示业务方未声明，消费方应自行推断（通常按 HTTP 方法，GET 视为只读）。
+	// 显式声明优先于推断：POST 可能是纯查询，GET 也可能有副作用。
+	ReadOnly *bool
+
 	// route 原始 gin 路径，作为接口身份的一部分：不同的 gin 路由可能规范化成同一个 OpenAPI 路径
 	// （如 /a/:id 与 /a/{id}），不能据此判定为同一接口。
 	route string
@@ -131,6 +136,13 @@ func exportAiTool(api *RequestApi) {
 		},
 	}
 
+	// 只读声明用 OpenAPI 扩展字段承载（OpenAPI 3 没有 operation 级 readOnly）。
+	// 未声明时**不写**该字段，保证既有导出文档字节不变。
+	readOnly := cloneBoolPtr(api.AiToolReadOnly)
+	if readOnly != nil {
+		operation["x-readOnly"] = *readOnly
+	}
+
 	// OpenAPI 3 要求路径模板中的每个参数都必须声明；path 参数在前，query 参数在后。
 	parameters := pathParameters(pathParamNames)
 	if objectSchema != nil {
@@ -157,6 +169,7 @@ func exportAiTool(api *RequestApi) {
 		Path:        openApiPath,
 		route:       fullPath,
 		InputSchema: inputBytes,
+		ReadOnly:    readOnly,
 	}
 
 	// 名称消歧与去重写入须在同一写锁临界区内完成，避免并发导出同一新接口时重复追加。
@@ -326,6 +339,17 @@ func toStrSet(v any) map[string]bool {
 		set[s] = true
 	}
 	return set
+}
+
+// cloneBoolPtr 复制三态布尔指针，避免导出工具与调用方共享同一变量：
+// 调用方之后修改自己的变量不应影响已导出的工具。
+// nil 原样返回，表示"未声明"。
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }
 
 // ---- path helpers ----

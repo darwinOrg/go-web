@@ -1194,3 +1194,149 @@ func TestDefaultEngineRegistersAiToolSchemaRoute(t *testing.T) {
 		t.Fatalf("DefaultEngine 未注册 %s %s，实际路由: %v", http.MethodGet, AiToolSchemaPath, engine.Routes())
 	}
 }
+
+// ---- 只读声明：AiToolReadOnly *bool ----
+
+func TestAiToolReadOnlyPropagation(t *testing.T) {
+	resetAiToolStateForTest(t)
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	group := engine.Group("/api")
+
+	readOnlyTrue := true
+	readOnlyFalse := false
+
+	// 1) 显式声明只读
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:    group,
+		RelativePath:   "ro_true",
+		Remark:         "只读",
+		AiToolName:     "ro_true_post",
+		AiToolReadOnly: &readOnlyTrue,
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+	// 2) 显式声明非只读
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:    group,
+		RelativePath:   "ro_false",
+		Remark:         "非只读",
+		AiToolName:     "ro_false_post",
+		AiToolReadOnly: &readOnlyFalse,
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+	// 3) 未声明
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:  group,
+		RelativePath: "ro_unset",
+		Remark:       "未声明",
+		AiToolName:   "ro_unset_post",
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+
+	// RequestApi 侧应原样透传三态。
+	if RequestApis[0].AiToolReadOnly == nil || *RequestApis[0].AiToolReadOnly != true {
+		t.Errorf("RequestApi[0] AiToolReadOnly = %v, want true", RequestApis[0].AiToolReadOnly)
+	}
+	if RequestApis[1].AiToolReadOnly == nil || *RequestApis[1].AiToolReadOnly != false {
+		t.Errorf("RequestApi[1] AiToolReadOnly = %v, want false", RequestApis[1].AiToolReadOnly)
+	}
+	if RequestApis[2].AiToolReadOnly != nil {
+		t.Errorf("RequestApi[2] AiToolReadOnly = %v, want nil", RequestApis[2].AiToolReadOnly)
+	}
+
+	// AiTool 侧同样保留三态。
+	for name, want := range map[string]*bool{
+		"ro_true_post":  &readOnlyTrue,
+		"ro_false_post": &readOnlyFalse,
+		"ro_unset_post": nil,
+	} {
+		tool, ok := exportedAiTool(name)
+		if !ok {
+			t.Fatalf("工具 %s 未导出", name)
+		}
+		if want == nil {
+			if tool.ReadOnly != nil {
+				t.Errorf("%s ReadOnly = %v, want nil", name, *tool.ReadOnly)
+			}
+			continue
+		}
+		if tool.ReadOnly == nil || *tool.ReadOnly != *want {
+			t.Errorf("%s ReadOnly = %v, want %v", name, tool.ReadOnly, *want)
+		}
+	}
+
+	// OpenApiSpec：声明时写 x-readOnly，未声明时完全不写（保证既有文档字节不变）。
+	specTrue, _ := exportedAiTool("ro_true_post")
+	if !strings.Contains(string(specTrue.OpenApiSpec), `"x-readOnly":true`) {
+		t.Errorf("显式只读应写入 x-readOnly: %s", specTrue.OpenApiSpec)
+	}
+	specFalse, _ := exportedAiTool("ro_false_post")
+	if !strings.Contains(string(specFalse.OpenApiSpec), `"x-readOnly":false`) {
+		t.Errorf("显式非只读应写入 x-readOnly: %s", specFalse.OpenApiSpec)
+	}
+	specUnset, _ := exportedAiTool("ro_unset_post")
+	if strings.Contains(string(specUnset.OpenApiSpec), "x-readOnly") {
+		t.Errorf("未声明时不应出现 x-readOnly: %s", specUnset.OpenApiSpec)
+	}
+}
+
+func TestAiToolReadOnlyNotAliasedWithCaller(t *testing.T) {
+	resetAiToolStateForTest(t)
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+
+	flag := true
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:    engine.Group("/api"),
+		RelativePath:   "alias",
+		Remark:         "别名测试",
+		AiToolName:     "alias_post",
+		AiToolReadOnly: &flag,
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+
+	// 调用方之后修改自己的变量，不应影响已导出的工具。
+	flag = false
+	tool, ok := exportedAiTool("alias_post")
+	if !ok {
+		t.Fatal("工具未导出")
+	}
+	if tool.ReadOnly == nil || *tool.ReadOnly != true {
+		t.Errorf("ReadOnly 被调用方变量污染: %v", tool.ReadOnly)
+	}
+}
+
+func TestBuildOpenApiSchemaKeepsReadOnlyExtension(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	readOnly := true
+	exportAiTool(&RequestApi{
+		Method: "POST", BasePath: "/api", RelativePath: "q",
+		Remark: "查询", AiToolName: "schema_ro_post", AiToolReadOnly: &readOnly,
+	})
+
+	raw := GetOpenApiSchema()
+	if !strings.Contains(string(raw), `"x-readOnly":true`) {
+		t.Errorf("schema 文档应保留 x-readOnly: %s", raw)
+	}
+	var doc struct {
+		Paths map[string]map[string]struct {
+			ReadOnly *bool `json:"x-readOnly"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("schema 不是合法 JSON: %v", err)
+	}
+	op := doc.Paths["/api/q"]["post"]
+	if op.ReadOnly == nil || *op.ReadOnly != true {
+		t.Errorf("x-readOnly 解析结果 = %v", op.ReadOnly)
+	}
+}

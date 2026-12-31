@@ -65,6 +65,7 @@ type RequestApi struct {
 	RequestObject  any
 	ResponseObject any
 	AiToolName     string // 非空即导出为 AI 工具，值即工具名（需自行满足模型侧约束，如 ≤64 字符、[a-zA-Z0-9_-]）
+	AiToolReadOnly *bool  // 是否只读；nil 表示未声明，由消费方自行推断（通常按 HTTP 方法）
 }
 
 type RequestHolder[T any, V any] struct {
@@ -80,8 +81,14 @@ type RequestHolder[T any, V any] struct {
 	NotLogSQL        bool
 	EnableTracer     bool
 	AiToolName       string // 非空即导出为 AI 工具，值即工具名
-	SlowThreshold    time.Duration
-	BizHandler       HandlerFunc[T, V]
+	// AiToolReadOnly 声明该接口是否只读（无副作用），供 MCP 客户端做风险提示。
+	//
+	// 三态：nil = 未声明，消费方按 HTTP 方法推断（通常是 GET 视为只读）；
+	// 非 nil = 业务方显式声明，因为只读与否无法从方法可靠推断——
+	// POST 可能是纯查询，GET 也可能有副作用。
+	AiToolReadOnly *bool
+	SlowThreshold  time.Duration
+	BizHandler     HandlerFunc[T, V]
 }
 
 type EmptyRequest struct{}
@@ -286,6 +293,7 @@ func AppendRequestApi[T any, V any](rh *RequestHolder[T, V], method string) {
 		RequestObject:  new(T),
 		ResponseObject: new(V),
 		AiToolName:     rh.AiToolName,
+		AiToolReadOnly: rh.AiToolReadOnly,
 	}
 	RequestApis = append(RequestApis, api)
 
