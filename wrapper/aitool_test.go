@@ -884,3 +884,195 @@ func TestAiToolExportConcurrentAccess(t *testing.T) {
 		t.Fatalf("concurrent export of the same API should dedupe to 1, got: %d", got)
 	}
 }
+
+// ---- gin 参数名 / 字面花括号 / 方法大小写 / query 可绑定性 ----
+
+func TestExportAiToolGinParamNamesWithSpecialChars(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	// gin 的参数名一直延伸到下一个 '/'，可包含 - . 等字符
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/api",
+		RelativePath:  "users/:user-id/roles/:role.id",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+
+	tool, ok := exportedAiTool("api_users_user_id_roles_role_id_get")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+	if tool.Path != "/api/users/{user-id}/roles/{role.id}" {
+		t.Errorf("path = %s, want /api/users/{user-id}/roles/{role.id}", tool.Path)
+	}
+
+	var spec map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &spec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	for _, name := range []string{"user-id", "role.id"} {
+		if p := findParamMap(t, spec, name, "path"); p == nil || p["required"] != true {
+			t.Errorf("path param %q missing or not required, spec: %s", name, tool.OpenApiSpec)
+		}
+	}
+}
+
+func TestExportAiToolIgnoresLiteralBraces(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	// gin 不把 {id} 当作路径参数，导出时也不应声明
+	exportAiTool(&RequestApi{
+		Method:       "GET",
+		BasePath:     "/api",
+		RelativePath: "lit/{id}",
+		ExportAiTool: true,
+	})
+
+	tool, ok := exportedAiTool("api_lit_id_get")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+	if tool.Path != "/api/lit/{id}" {
+		t.Errorf("path = %s", tool.Path)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &spec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	if _, ok := spec["parameters"]; ok {
+		t.Errorf("literal braces must not produce path parameters, spec: %s", tool.OpenApiSpec)
+	}
+}
+
+func TestExportAiToolMethodCaseNormalized(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{Method: "get", BasePath: "/api", RelativePath: "case", ExportAiTool: true})
+	exportAiTool(&RequestApi{Method: "GET", BasePath: "/api", RelativePath: "case", ExportAiTool: true})
+
+	if got := exportedAiToolCount(); got != 1 {
+		t.Fatalf("same api with different method case should dedupe, got %d", got)
+	}
+	tool, ok := exportedAiTool("api_case_get")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+	if tool.Method != "GET" {
+		t.Errorf("method should be normalized to upper case, got %s", tool.Method)
+	}
+}
+
+type aiUnconstrainedReq struct {
+	Any   any             `json:"any"`
+	Raw   json.RawMessage `json:"raw"`
+	Plain string          `json:"plain"`
+}
+
+func TestExportAiToolSkipsUnconstrainedQueryProps(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/api",
+		RelativePath:  "unconstrained",
+		RequestObject: &aiUnconstrainedReq{},
+		ExportAiTool:  true,
+	})
+
+	tool, ok := exportedAiTool("api_unconstrained_get")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &spec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	for _, name := range []string{"any", "raw"} {
+		if findParamMap(t, spec, name, "query") != nil {
+			t.Errorf("unconstrained prop %q should not become a query param, spec: %s", name, tool.OpenApiSpec)
+		}
+	}
+	if findParamMap(t, spec, "plain", "query") == nil {
+		t.Errorf("typed query param should be kept, spec: %s", tool.OpenApiSpec)
+	}
+
+	var input map[string]any
+	if err := json.Unmarshal(tool.InputSchema, &input); err != nil {
+		t.Fatalf("invalid input schema: %v", err)
+	}
+	props, _ := input["properties"].(map[string]any)
+	for _, name := range []string{"any", "raw"} {
+		if _, ok := props[name]; ok {
+			t.Errorf("input schema should not expose unbindable query prop %q: %s", name, tool.InputSchema)
+		}
+	}
+}
+
+func TestExportAiToolRootPathToolName(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{Method: "GET", ExportAiTool: true})
+
+	tool, ok := exportedAiTool("get")
+	if !ok {
+		t.Fatalf("root path tool name should not start with underscore, got: %v", ExportedAiTools)
+	}
+	if tool.Path != "/" {
+		t.Errorf("path = %s, want /", tool.Path)
+	}
+}
+
+func TestBuildOpenApiSchemaSkipsInvalidMethod(t *testing.T) {
+	raw := BuildOpenApiSchema([]*AiTool{
+		{Name: "bad", Method: "FOO", Path: "/bad"},
+		{Name: "ok", Method: "GET", Path: "/ok"},
+	})
+	var doc struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("invalid schema: %v, %s", err, raw)
+	}
+	if _, ok := doc.Paths["/bad"]; ok {
+		t.Errorf("invalid method should not produce an operation key: %s", raw)
+	}
+	if _, ok := doc.Paths["/ok"]["get"]; !ok {
+		t.Errorf("valid method should be kept: %s", raw)
+	}
+}
+
+func TestExportAiToolKeepsDistinctRoutesWithSameOpenApiPath(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	// gin 允许参数路由与字面花括号路由共存，但两者规范化后的 OpenAPI 路径相同
+	paramApi := &RequestApi{Method: "GET", BasePath: "/a", RelativePath: ":id", ExportAiTool: true}
+	litApi := &RequestApi{Method: "GET", BasePath: "/a", RelativePath: "{id}", ExportAiTool: true}
+	exportAiTool(paramApi)
+	exportAiTool(litApi)
+
+	if got := exportedAiToolCount(); got != 2 {
+		t.Fatalf("distinct gin routes must not overwrite each other, got %d: %v", got, ExportedAiTools)
+	}
+	paramTool, ok := exportedAiTool("a_id_get")
+	if !ok {
+		t.Fatalf("param route tool missing, got: %v", ExportedAiTools)
+	}
+	if paramTool.Path != "/a/{id}" {
+		t.Errorf("param route path = %s", paramTool.Path)
+	}
+	litTool, ok := exportedAiTool("a_id_get_2")
+	if !ok {
+		t.Fatalf("literal route tool should be disambiguated, got: %v", ExportedAiTools)
+	}
+	if litTool.Path != "/a/{id}" {
+		t.Errorf("literal route path = %s", litTool.Path)
+	}
+
+	// 重复导出仍按原始路由去重
+	exportAiTool(paramApi)
+	exportAiTool(litApi)
+	if got := exportedAiToolCount(); got != 2 {
+		t.Fatalf("re-export should not duplicate, got %d", got)
+	}
+}

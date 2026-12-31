@@ -80,11 +80,13 @@ func createSchemaForType(tpe reflect.Type) *spec.Schema {
 	if tpe == nil {
 		return nil
 	}
+	// 保留原始指针类型，让指针接收者 Marshaler 的判定不丢失。
+	base := tpe
 	for tpe.Kind() == reflect.Pointer {
 		tpe = tpe.Elem()
 	}
 	// 用于 body / 响应 schema，均为 JSON 绑定，字段名按 json tag 解析。
-	raw := schema.BuildSchemaForTypeWithTags(tpe, schema.DefaultDepth, schema.TagJsonOnly)
+	raw := schema.BuildSchemaForTypeWithTags(base, schema.DefaultDepth, schema.TagJsonOnly)
 	if raw == nil {
 		return nil
 	}
@@ -140,12 +142,14 @@ func BuildSwaggerProps(req *ExportSwaggerRequest) spec.SwaggerProps {
 }
 
 var (
-	ginPathParamRe = regexp.MustCompile(`[:*]([a-zA-Z0-9_]+)`)
-	openApiParamRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
+	// ginPathParamRe 匹配 gin 的 :param / *param。参数名一直延伸到下一个 '/'（gin 自身规则，
+	// 名称可含 - . 等字符），不能包含 ':' '*'（gin 注册时会 panic），也排除 '{' '}' 以免生成非法路径模板。
+	ginPathParamRe = regexp.MustCompile(`[:*]([^/:*{}]+)`)
 )
 
-// buildApiUrl 拼接 BasePath 与 RelativePath，合并多余斜杠，并把 gin 风格参数(:id、*filepath)转为 OpenAPI 风格({id})。
-func buildApiUrl(basePath, relativePath string) string {
+// buildApiUrl 拼接 BasePath 与 RelativePath，合并多余斜杠，并把 gin 风格参数(:id、*filepath)转为 OpenAPI 风格({id})，
+// 同时返回路径参数名（按出现顺序去重）；路径中字面量花括号不会被当作参数。
+func buildApiUrl(basePath, relativePath string) (string, []string) {
 	url := strings.TrimSuffix(basePath, "/")
 	if relativePath != "" {
 		if !strings.HasPrefix(relativePath, "/") {
@@ -159,19 +163,24 @@ func buildApiUrl(basePath, relativePath string) string {
 	if url == "" {
 		url = "/"
 	}
-	return ginPathParamRe.ReplaceAllString(url, "{$1}")
+
+	var names []string
+	seen := map[string]bool{}
+	url = ginPathParamRe.ReplaceAllStringFunc(url, func(segment string) string {
+		name := segment[1:]
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+		return "{" + name + "}"
+	})
+	return url, names
 }
 
-// buildPathParameters 为路径中的 {name} 参数生成必填的 path 参数声明（Swagger 2.0 要求）。
-func buildPathParameters(url string) []spec.Parameter {
+// buildPathParameters 为路径参数生成必填的 path 参数声明（Swagger 2.0 要求）。
+func buildPathParameters(names []string) []spec.Parameter {
 	var parameters []spec.Parameter
-	seen := map[string]bool{}
-	for _, match := range openApiParamRe.FindAllStringSubmatch(url, -1) {
-		name := match[1]
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
+	for _, name := range names {
 		p := *spec.PathParam(name)
 		p.Type = "string"
 		parameters = append(parameters, p)
@@ -186,9 +195,9 @@ func buildApiPaths(requestApis []*wrapper.RequestApi) *spec.Paths {
 		if api == nil {
 			continue
 		}
-		url := buildApiUrl(api.BasePath, api.RelativePath)
+		url, pathParamNames := buildApiUrl(api.BasePath, api.RelativePath)
 
-		parameters := buildPathParameters(url)
+		parameters := buildPathParameters(pathParamNames)
 		if api.RequestObject != nil {
 			tpe := reflect.TypeOf(api.RequestObject)
 			if isBodyMethod(api.Method) {
@@ -239,6 +248,8 @@ func buildApiPaths(requestApis []*wrapper.RequestApi) *spec.Paths {
 func buildGetParameters(tpe reflect.Type) []spec.Parameter {
 	var parameters []spec.Parameter
 
+	// 保留原始指针类型，让指针接收者 Marshaler 的判定不丢失。
+	base := tpe
 	for tpe.Kind() == reflect.Pointer {
 		tpe = tpe.Elem()
 	}
@@ -247,7 +258,7 @@ func buildGetParameters(tpe reflect.Type) []spec.Parameter {
 	}
 
 	// query 参数走 form 绑定，字段名按 form > json 解析。
-	objSchema := schema.BuildSchemaForTypeWithTags(tpe, schema.DefaultDepth, schema.TagFormFirst)
+	objSchema := schema.BuildSchemaForTypeWithTags(base, schema.DefaultDepth, schema.TagFormFirst)
 	props, _ := objSchema["properties"].(map[string]any)
 	required := requiredSet(objSchema["required"])
 

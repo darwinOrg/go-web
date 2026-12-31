@@ -393,3 +393,139 @@ func TestBuildSchemaForType(t *testing.T) {
 		t.Error("nil reflect.Type should produce nil schema")
 	}
 }
+
+// ---- 同名字段冲突裁决（与 encoding/json 对齐） ----
+
+// 同层级一个带 tag、一个不带：带 tag 的胜出。
+type conflictTaggedReq struct {
+	Other string `json:"N"`
+	N     string
+}
+
+type conflictShallowBase struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+type conflictDeepInner struct {
+	ID string `json:"id"`
+}
+
+type conflictDeepMid struct {
+	conflictDeepInner
+}
+
+// 层级更浅的提升字段胜出。
+type conflictDeepReq struct {
+	conflictShallowBase
+	conflictDeepMid
+}
+
+func TestBuildObjectSchemaFieldConflictMatchesEncodingJSON(t *testing.T) {
+	// 同名 tag 的冲突结构体用 reflect.StructOf 构造：字面量定义会被 go vet 的 structtag 检查报错。
+	baseA := reflect.StructOf([]reflect.StructField{
+		{Name: "ID", Type: reflect.TypeOf(0), Tag: `json:"id"`},
+		{Name: "Name", Type: reflect.TypeOf(""), Tag: `json:"name"`},
+	})
+	baseB := reflect.StructOf([]reflect.StructField{
+		{Name: "ID", Type: reflect.TypeOf(""), Tag: `json:"id"`},
+		{Name: "Note", Type: reflect.TypeOf(""), Tag: `json:"note"`},
+	})
+	// 两个匿名嵌入同时提升 id：encoding/json 视为冲突，两个字段都丢弃。
+	embedConflict := reflect.StructOf([]reflect.StructField{
+		{Name: "BaseA", Type: baseA, Anonymous: true},
+		{Name: "BaseB", Type: baseB, Anonymous: true},
+		{Name: "Own", Type: reflect.TypeOf(""), Tag: `json:"own"`},
+	})
+	// 两个直接字段同名 json tag：同样视为冲突，全部丢弃。
+	directConflict := reflect.StructOf([]reflect.StructField{
+		{Name: "A", Type: reflect.TypeOf(""), Tag: `json:"x"`},
+		{Name: "B", Type: reflect.TypeOf(0), Tag: `json:"x"`},
+		{Name: "Keep", Type: reflect.TypeOf(""), Tag: `json:"keep"`},
+	})
+
+	cases := []struct {
+		name string
+		typ  reflect.Type
+	}{
+		{"两个嵌入提升同名字段", embedConflict},
+		{"两个直接字段同名 tag", directConflict},
+		{"同层级带 tag 优先", reflect.TypeOf(conflictTaggedReq{})},
+		{"层级更浅者胜出", reflect.TypeOf(conflictDeepReq{})},
+	}
+
+	schemaKeys := func(tp reflect.Type) map[string]any {
+		props, _ := BuildObjectSchemaWithTags(reflect.New(tp).Interface(), DefaultDepth, TagJsonOnly)["properties"].(map[string]any)
+		return props
+	}
+
+	for _, c := range cases {
+		props := schemaKeys(c.typ)
+
+		raw, err := json.Marshal(reflect.New(c.typ).Interface())
+		if err != nil {
+			t.Fatalf("%s: marshal failed: %v", c.name, err)
+		}
+		var actual map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &actual); err != nil {
+			t.Fatalf("%s: unmarshal failed: %v", c.name, err)
+		}
+
+		for name := range props {
+			if _, ok := actual[name]; !ok {
+				t.Errorf("%s: schema declares %q but encoding/json drops it: %s", c.name, name, raw)
+			}
+		}
+		for name := range actual {
+			if _, ok := props[name]; !ok {
+				t.Errorf("%s: encoding/json emits %q but schema misses it: %s", c.name, name, raw)
+			}
+		}
+	}
+
+	// 冲突字段整体丢弃，不应残留
+	if props := schemaKeys(embedConflict); len(props) != 3 {
+		t.Errorf("conflict embed should keep name/note/own only, got: %v", props)
+	}
+	if props := schemaKeys(directConflict); len(props) != 1 {
+		t.Errorf("conflict direct should keep keep only, got: %v", props)
+	}
+	// 层级更浅的字段胜出，类型来自浅层(int)
+	if id := schemaKeys(reflect.TypeOf(conflictDeepReq{}))["id"].(map[string]any); id["type"] != "integer" {
+		t.Errorf("shallower promoted field should win, got: %v", id)
+	}
+}
+
+// ---- encoding.TextMarshaler ----
+
+type sharedTextID [16]byte
+
+func (sharedTextID) MarshalText() ([]byte, error)  { return []byte("id"), nil }
+func (*sharedTextID) UnmarshalText(b []byte) error { return nil }
+
+type sharedTextStruct struct {
+	Value string `json:"value"`
+}
+
+func (s sharedTextStruct) MarshalText() ([]byte, error) { return []byte(s.Value), nil }
+
+type sharedTextMarshalReq struct {
+	ID     sharedTextID     `json:"id"`
+	Ptr    *sharedTextID    `json:"ptr"`
+	Struct sharedTextStruct `json:"struct"`
+	Plain  string           `json:"plain"`
+}
+
+func TestBuildSchemaTextMarshaler(t *testing.T) {
+	props, _ := BuildObjectSchema(&sharedTextMarshalReq{}, DefaultDepth)["properties"].(map[string]any)
+
+	for _, name := range []string{"id", "ptr", "struct"} {
+		got, ok := props[name].(map[string]any)
+		if !ok || got["type"] != "string" {
+			t.Errorf("%s should be a string (encoding/json uses MarshalText), got: %v", name, props[name])
+		}
+	}
+	if got := props["plain"].(map[string]any); got["type"] != "string" {
+		t.Errorf("plain string wrong: %v", got)
+	}
+}

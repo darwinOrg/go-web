@@ -19,6 +19,10 @@ type AiTool struct {
 	Path        string          // 完整路径，gin 风格参数(:id)已转为 OpenAPI 风格({id})
 	OpenApiSpec json.RawMessage // 单接口的 OpenAPI operation 定义
 	InputSchema json.RawMessage // 请求参数 JSON Schema，可直接作为 function tool / MCP 工具的 inputSchema
+
+	// route 原始 gin 路径，作为接口身份的一部分：不同的 gin 路由可能规范化成同一个 OpenAPI 路径
+	// （如 /a/:id 与 /a/{id}），不能据此判定为同一接口。
+	route string
 }
 
 var (
@@ -46,6 +50,10 @@ func BuildOpenApiSchema(tools []*AiTool) json.RawMessage {
 		if tool == nil || tool.Path == "" || tool.Method == "" {
 			continue
 		}
+		method := strings.ToLower(tool.Method)
+		if !openApiOperations[method] {
+			continue // 非 OpenAPI 3.0 允许的 operation 键，跳过以免生成非法文档
+		}
 		op := tool.OpenApiSpec
 		if len(op) == 0 || !json.Valid(op) {
 			op, _ = json.Marshal(map[string]any{
@@ -57,7 +65,7 @@ func BuildOpenApiSchema(tools []*AiTool) json.RawMessage {
 		if paths[tool.Path] == nil {
 			paths[tool.Path] = map[string]json.RawMessage{}
 		}
-		paths[tool.Path][strings.ToLower(tool.Method)] = op
+		paths[tool.Path][method] = op
 	}
 	doc := map[string]any{
 		"openapi": "3.0.3",
@@ -68,16 +76,24 @@ func BuildOpenApiSchema(tools []*AiTool) json.RawMessage {
 	return raw
 }
 
+// openApiOperations OpenAPI 3.0 允许的 operation 键。
+var openApiOperations = map[string]bool{
+	"get": true, "put": true, "post": true, "delete": true,
+	"options": true, "head": true, "patch": true, "trace": true,
+}
+
 func exportAiTool(api *RequestApi) {
 	if api == nil || !api.ExportAiTool {
 		return
 	}
 
+	// 统一方法大小写，保证接口身份(method+path)判定与导出文档稳定。
+	method := strings.ToUpper(strings.TrimSpace(api.Method))
 	fullPath := joinApiPath(api.BasePath, api.RelativePath)
-	openApiPath := ginPathToOpenApi(fullPath)
-	baseName := toolName(api.Method, fullPath)
+	openApiPath, pathParamNames := ginPathToOpenApi(fullPath)
+	baseName := toolName(method, fullPath)
 	// body 走 JSON 绑定（json tag），其余方法走 query/form 绑定（form tag）。
-	bodyMethod := isBodyMethod(api.Method)
+	bodyMethod := isBodyMethod(method)
 	tagPriority := schema.TagFormFirst
 	if bodyMethod {
 		tagPriority = schema.TagJsonOnly
@@ -93,7 +109,7 @@ func exportAiTool(api *RequestApi) {
 	}
 
 	// OpenAPI 3 要求路径模板中的每个参数都必须声明；path 参数在前，query 参数在后。
-	parameters := pathParameters(openApiPath)
+	parameters := pathParameters(pathParamNames)
 	if objectSchema != nil {
 		if bodyMethod {
 			operation["requestBody"] = map[string]any{
@@ -110,35 +126,46 @@ func exportAiTool(api *RequestApi) {
 
 	// InputSchema 是模型实际填写的入参，需包含路径参数，且 query 方法只保留可绑定的字段。
 	inputSchema := buildInputSchema(objectSchema, bodyMethod, parameters)
-	specBytes, _ := json.Marshal(operation)
 	inputBytes, _ := json.Marshal(inputSchema)
+
+	tool := &AiTool{
+		Description: api.Remark,
+		Method:      method,
+		Path:        openApiPath,
+		route:       fullPath,
+		InputSchema: inputBytes,
+	}
 
 	// 名称消歧与去重写入须在同一写锁临界区内完成，避免并发导出同一新接口时重复追加。
 	aiToolMu.Lock()
-	name := uniqueToolNameLocked(baseName, api.Method, openApiPath)
-	operation["operationId"] = name
-	specBytes, _ = json.Marshal(operation)
-	tool := &AiTool{
-		Name:        name,
-		Description: api.Remark,
-		Method:      api.Method,
-		Path:        openApiPath,
-		OpenApiSpec: specBytes,
-		InputSchema: inputBytes,
-	}
+	tool.Name = uniqueToolNameLocked(baseName, tool)
+	operation["operationId"] = tool.Name
+	tool.OpenApiSpec, _ = json.Marshal(operation)
 	upsertExportedAiTool(tool)
 	aiToolMu.Unlock()
 }
 
+// sameApiIdentity 判断两个工具是否属于同一个接口：方法相同且原始 gin 路由相同。
+// 外部构造的工具没有 route，退化到按 OpenAPI 路径比较。
+func sameApiIdentity(a, b *AiTool) bool {
+	if a == nil || b == nil || a.Method != b.Method {
+		return false
+	}
+	if a.route != "" && b.route != "" {
+		return a.route == b.route
+	}
+	return a.Path == b.Path
+}
+
 // uniqueToolNameLocked 在持有 aiToolMu 写锁时计算消歧工具名：
-// 同一接口(method+path)沿用原名，不同接口撞名时追加 _2、_3 序号。
-func uniqueToolNameLocked(name, method, path string) string {
+// 同一接口重复导出沿用原名，不同接口撞名时追加 _2、_3 序号。
+func uniqueToolNameLocked(name string, tool *AiTool) string {
 	used := make(map[string]bool, len(ExportedAiTools))
 	for _, existing := range ExportedAiTools {
 		if existing == nil {
 			continue
 		}
-		if existing.Method == method && existing.Path == path {
+		if sameApiIdentity(existing, tool) {
 			return existing.Name // 同一接口重复导出：保持名称稳定
 		}
 		used[existing.Name] = true
@@ -150,13 +177,13 @@ func uniqueToolNameLocked(name, method, path string) string {
 	return candidate
 }
 
-// upsertExportedAiTool 按 method + path 判定接口身份并去重更新；调用方须持有 aiToolMu 写锁。
+// upsertExportedAiTool 按接口身份去重更新；调用方须持有 aiToolMu 写锁。
 // 每次复制切片再替换，避免原地修改已暴露给外部的底层数组。
 func upsertExportedAiTool(tool *AiTool) {
 	updated := make([]*AiTool, len(ExportedAiTools))
 	copy(updated, ExportedAiTools)
 	for i, existing := range updated {
-		if existing != nil && existing.Method == tool.Method && existing.Path == tool.Path {
+		if sameApiIdentity(existing, tool) {
 			updated[i] = tool
 			ExportedAiTools = updated
 			return
@@ -247,12 +274,17 @@ func parametersFromSchema(schema map[string]any, in string) []map[string]any {
 	return params
 }
 
-// isBindableQueryProp 判断属性能否作为 query 参数被 gin 绑定：嵌套对象与结构体数组无法绑定，跳过。
+// isBindableQueryProp 判断属性能否作为 query 参数被 gin 绑定：
+// 嵌套对象、结构体数组与类型不确定（any / 自定义序列化）的属性均无法绑定，跳过。
 func isBindableQueryProp(prop map[string]any) bool {
 	if prop == nil {
 		return false
 	}
-	switch propType, _ := prop["type"].(string); propType {
+	propType, ok := prop["type"].(string)
+	if !ok || propType == "" {
+		return false
+	}
+	switch propType {
 	case "object":
 		return false
 	case "array":
@@ -276,21 +308,16 @@ func toStrSet(v any) map[string]bool {
 // ---- path / name helpers ----
 
 var (
-	ginPathParamRe     = regexp.MustCompile(`[:*]([a-zA-Z0-9_]+)`)
-	openApiPathParamRe = regexp.MustCompile(`\{([a-zA-Z0-9_]+)\}`)
-	toolNameRe         = regexp.MustCompile(`[^a-zA-Z0-9]+`)
+	// ginPathParamRe 匹配 gin 的 :param / *param。参数名一直延伸到下一个 '/'（gin 自身规则，
+	// 名称可含 - . 等字符），不能包含 ':' '*'（gin 注册时会 panic），也排除 '{' '}' 以免生成非法路径模板。
+	ginPathParamRe = regexp.MustCompile(`[:*]([^/:*{}]+)`)
+	toolNameRe     = regexp.MustCompile(`[^a-zA-Z0-9]+`)
 )
 
-// pathParameters 为路径模板中的 {name} 生成必填的 path 参数声明（OpenAPI 3 要求）。
-func pathParameters(openApiPath string) []map[string]any {
-	var params []map[string]any
-	seen := map[string]bool{}
-	for _, match := range openApiPathParamRe.FindAllStringSubmatch(openApiPath, -1) {
-		name := match[1]
-		if seen[name] {
-			continue
-		}
-		seen[name] = true
+// pathParameters 为路径参数生成必填的 path 参数声明（OpenAPI 3 要求路径模板中的每个参数都必须声明）。
+func pathParameters(names []string) []map[string]any {
+	params := make([]map[string]any, 0, len(names))
+	for _, name := range names {
 		params = append(params, map[string]any{
 			"name":     name,
 			"in":       "path",
@@ -318,14 +345,35 @@ func joinApiPath(base, rel string) string {
 	return p
 }
 
-// ginPathToOpenApi 把 gin 风格参数(:id、*filepath)转为 OpenAPI 风格({id})。
-func ginPathToOpenApi(path string) string {
-	return ginPathParamRe.ReplaceAllString(path, "{$1}")
+// ginPathToOpenApi 把 gin 风格参数(:id、*filepath)转为 OpenAPI 风格({id})，
+// 并返回路径参数名（按出现顺序去重）。参数只来自 gin 的通配符，路径中字面量花括号不会被当作参数。
+func ginPathToOpenApi(path string) (string, []string) {
+	var names []string
+	seen := map[string]bool{}
+	openApiPath := ginPathParamRe.ReplaceAllStringFunc(path, func(segment string) string {
+		name := segment[1:]
+		if !seen[name] {
+			seen[name] = true
+			names = append(names, name)
+		}
+		return "{" + name + "}"
+	})
+	return openApiPath, names
 }
 
 func toolName(method, path string) string {
 	// 只保留 [a-zA-Z0-9_]，其余转下划线，保证可作为 function tool / MCP 工具名
-	return strings.ToLower(strings.Trim(toolNameRe.ReplaceAllString(path, "_"), "_") + "_" + strings.ToLower(method))
+	name := strings.Trim(strings.ToLower(toolNameRe.ReplaceAllString(path, "_")), "_")
+	suffix := strings.ToLower(method)
+	if name == "" {
+		name = suffix
+	} else {
+		name += "_" + suffix
+	}
+	if name == "" {
+		name = "tool"
+	}
+	return name
 }
 
 func isBodyMethod(method string) bool {

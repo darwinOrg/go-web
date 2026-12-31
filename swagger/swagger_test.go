@@ -398,3 +398,59 @@ func TestExportSwaggerFile(t *testing.T) {
 		t.Errorf("exported file content unexpected: %s", content)
 	}
 }
+
+// ---- gin 参数名 / 字面花括号 / 指针接收者 Marshaler ----
+
+func TestBuildApiPathsHandlesSpecialParamNamesAndLiteralBraces(t *testing.T) {
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "GET", BasePath: "/api", RelativePath: "users/:user-id/roles/:role.id", Remark: "特殊参数名"},
+			{Method: "GET", BasePath: "/api", RelativePath: "lit/{id}", Remark: "字面花括号"},
+		},
+	})
+
+	item, ok := props.Paths.Paths["/api/users/{user-id}/roles/{role.id}"]
+	if !ok || item.Get == nil {
+		t.Fatalf("missing normalized path, paths: %+v", props.Paths.Paths)
+	}
+	for _, name := range []string{"user-id", "role.id"} {
+		if p := findParam(item.Get.Parameters, name, "path"); p == nil || !p.Required {
+			t.Errorf("path param %q missing or not required: %+v", name, item.Get.Parameters)
+		}
+	}
+
+	lit, ok := props.Paths.Paths["/api/lit/{id}"]
+	if !ok || lit.Get == nil {
+		t.Fatalf("missing literal brace path, paths: %+v", props.Paths.Paths)
+	}
+	if len(lit.Get.Parameters) != 0 {
+		t.Errorf("literal braces must not produce path parameters: %+v", lit.Get.Parameters)
+	}
+}
+
+type swaggerPtrMarshalReq struct {
+	Field string `json:"field"`
+}
+
+func (*swaggerPtrMarshalReq) MarshalJSON() ([]byte, error) { return []byte(`"custom"`), nil }
+
+func TestCreateSchemaForObjectKeepsPointerMarshaler(t *testing.T) {
+	// 指针接收者 Marshaler 的根对象应保持不限定类型，而不是被展开成结构体
+	s := CreateSchemaForObject(&swaggerPtrMarshalReq{})
+	if s == nil {
+		t.Fatal("schema should not be nil")
+	}
+	if len(s.Properties) != 0 {
+		t.Errorf("pointer marshaler root should not be expanded, got: %+v", s.Properties)
+	}
+
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "GET", BasePath: "/test", RelativePath: "ptr", RequestObject: &swaggerPtrMarshalReq{}},
+		},
+	})
+	item := props.Paths.Paths["/test/ptr"]
+	if item.Get == nil || len(item.Get.Parameters) != 0 {
+		t.Errorf("pointer marshaler request should not produce query params: %+v", item.Get)
+	}
+}
