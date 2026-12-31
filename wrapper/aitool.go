@@ -29,13 +29,6 @@ var (
 	ExportedAiTools []*AiTool
 )
 
-// RegisterAiTools 补导出 RequestApis 中已标记 ExportAiTool 的接口，可重复调用（按名称去重）。
-func RegisterAiTools() {
-	for _, api := range RequestApis {
-		exportAiTool(api)
-	}
-}
-
 // GetOpenApiSchema 动态生成当前已导出 AI 工具的 OpenAPI 3.0.3 schema 文档。
 // 数据源为内存中的导出工具集合；无导出工具时 paths 为空对象。
 func GetOpenApiSchema() json.RawMessage {

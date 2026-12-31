@@ -462,9 +462,8 @@ func TestExportAiToolOnlyFlaggedAndDedup(t *testing.T) {
 		t.Fatalf("flagged api should be exported, got: %v", ExportedAiTools)
 	}
 
-	// 重复导出与 RegisterAiTools 补导出均不产生重复项
+	// 重复导出不产生重复项
 	exportAiTool(flagged)
-	RegisterAiTools()
 	if exportedAiToolCount() != 1 {
 		t.Fatalf("expected deduplicated tools, got: %v", ExportedAiTools)
 	}
@@ -507,22 +506,6 @@ func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
 	}
 	if _, ok := exportedAiTool("api_exposed_post"); !ok {
 		t.Fatalf("expected api_exposed_post, got: %v", ExportedAiTools)
-	}
-}
-
-func TestRegisterAiToolsBackfillOnlyFlagged(t *testing.T) {
-	resetAiToolStateForTest(t)
-
-	RequestApis = []*RequestApi{
-		{Method: "GET", BasePath: "/public", RelativePath: "a", RequestObject: &aiMockReq{}, ExportAiTool: false},
-		{Method: "GET", BasePath: "/public", RelativePath: "b", RequestObject: &aiMockReq{}, ExportAiTool: true},
-	}
-	RegisterAiTools()
-	if exportedAiToolCount() != 1 {
-		t.Fatalf("expected only flagged tool backfilled, got: %v", ExportedAiTools)
-	}
-	if _, ok := exportedAiTool("public_b_get"); !ok {
-		t.Fatalf("expected public_b_get, got: %v", ExportedAiTools)
 	}
 }
 
@@ -609,7 +592,6 @@ func TestAiToolExportConcurrentAccess(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for j := 0; j < 50; j++ {
-				RegisterAiTools()
 				exportAiTool(api)
 				_ = GetOpenApiSchema()
 			}
