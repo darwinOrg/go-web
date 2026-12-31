@@ -22,6 +22,16 @@ type AiToolConfig struct {
 	// 为空（TrimSpace 后）时该接口不导出。
 	Name string
 
+	// Description 面向大模型的工具详细说明，可选，纯空白视为未配置。
+	//
+	// Remark 是简短接口备注，同时用于慢调用日志与 OpenAPI summary，不适合承载
+	// 「何时调用、前置条件、副作用、与相邻工具的差异」这类引导模型选工具的说明；
+	// 本字段专用于后者。未配置时回退使用 RequestHolder.Remark（即 api.Remark），
+	// 保持与历史行为一致；显式配置时额外写入 OpenAPI operation.description，
+	// summary 仍取 Remark。
+	// 说明文本会直接进入模型上下文，建议简洁且长度可控（如 ≤ 1024 字符）。
+	Description string
+
 	// ReadOnly 声明该接口是否只读（无副作用），供 MCP 客户端做风险提示。
 	//
 	// 三态：nil = 未声明，消费方按 HTTP 方法推断（通常是 GET 视为只读）；
@@ -33,7 +43,7 @@ type AiToolConfig struct {
 // AiTool 描述一个导出给大模型调用的接口工具。
 type AiTool struct {
 	Name        string // 工具名，取自 RequestApi.AiTool.Name
-	Description string // 接口备注(RequestHolder.Remark)
+	Description string // 工具说明，取自 RequestApi.AiTool.Description，未配置时回退为接口备注(RequestHolder.Remark)
 	Method      string
 	Path        string          // 完整路径，gin 风格参数(:id)已转为 OpenAPI 风格({id})
 	OpenApiSpec json.RawMessage // 单接口的 OpenAPI operation 定义
@@ -149,12 +159,24 @@ func exportAiTool(api *RequestApi) {
 	}
 	objectSchema := schema.BuildObjectSchemaWithTags(api.RequestObject, schema.DefaultDepth, tagPriority)
 
+	// 工具详细说明：优先取 AiToolConfig.Description，未配置时回退 Remark，
+	// 兼容未声明该字段的历史接口。
+	description := strings.TrimSpace(cfg.Description)
+	explicitDescription := description != ""
+	if !explicitDescription {
+		description = api.Remark
+	}
+
 	operation := map[string]any{
 		"operationId": baseName,
 		"summary":     api.Remark,
 		"responses": map[string]any{
 			"200": responseObj(api.ResponseObject),
 		},
+	}
+	// 仅在显式配置时写入 description，保证未配置接口的既有导出文档字节不变。
+	if explicitDescription {
+		operation["description"] = description
 	}
 
 	// 只读声明用 OpenAPI 扩展字段承载（OpenAPI 3 没有 operation 级 readOnly）。
@@ -185,7 +207,7 @@ func exportAiTool(api *RequestApi) {
 	inputBytes, _ := json.Marshal(inputSchema)
 
 	tool := &AiTool{
-		Description: api.Remark,
+		Description: description,
 		Method:      method,
 		Path:        openApiPath,
 		route:       fullPath,

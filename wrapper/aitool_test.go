@@ -1395,6 +1395,133 @@ func TestAiToolConfigNilMeansNotExported(t *testing.T) {
 
 func boolPtrForTest(v bool) *bool { return &v }
 
+// ---- 工具详细描述：AiToolConfig.Description ----
+
+type aiToolOpDoc struct {
+	Summary     string `json:"summary"`
+	Description string `json:"description"`
+}
+
+func TestAiToolDescriptionOverrideAndFallback(t *testing.T) {
+	resetAiToolStateForTest(t)
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	group := engine.Group("/api")
+
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:  group,
+		RelativePath: "desc_explicit",
+		Remark:       "查询用户",
+		AiTool: &AiToolConfig{
+			Name:        "desc_explicit_post",
+			Description: "  查询用户详情。当已知用户 id 且需要展示资料时调用；只读，无副作用。  ",
+		},
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:  group,
+		RelativePath: "desc_fallback",
+		Remark:       "回退备注",
+		AiTool:       &AiToolConfig{Name: "desc_fallback_post"},
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:  group,
+		RelativePath: "desc_blank",
+		Remark:       "空白描述",
+		AiTool:       &AiToolConfig{Name: "desc_blank_post", Description: " \n\t "},
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+
+	explicitWant := "查询用户详情。当已知用户 id 且需要展示资料时调用；只读，无副作用。"
+	explicit, ok := exportedAiTool("desc_explicit_post")
+	if !ok {
+		t.Fatal("显式描述工具未导出")
+	}
+	if explicit.Description != explicitWant {
+		t.Errorf("显式 Description = %q, want %q", explicit.Description, explicitWant)
+	}
+	var explicitOp aiToolOpDoc
+	if err := json.Unmarshal(explicit.OpenApiSpec, &explicitOp); err != nil {
+		t.Fatalf("OpenApiSpec 非法: %v", err)
+	}
+	if explicitOp.Summary != "查询用户" {
+		t.Errorf("显式配置时 summary 应仍取 Remark，实际 %q", explicitOp.Summary)
+	}
+	if explicitOp.Description != explicitWant {
+		t.Errorf("OpenApiSpec.description = %q, want %q", explicitOp.Description, explicitWant)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		remark string
+	}{
+		{"desc_fallback_post", "回退备注"},
+		{"desc_blank_post", "空白描述"},
+	} {
+		tool, ok := exportedAiTool(tc.name)
+		if !ok {
+			t.Fatalf("工具 %s 未导出", tc.name)
+		}
+		if tool.Description != tc.remark {
+			t.Errorf("%s Description = %q, want Remark %q", tc.name, tool.Description, tc.remark)
+		}
+		var op aiToolOpDoc
+		if err := json.Unmarshal(tool.OpenApiSpec, &op); err != nil {
+			t.Fatalf("%s OpenApiSpec 非法: %v", tc.name, err)
+		}
+		if op.Summary != tc.remark {
+			t.Errorf("%s summary = %q, want %q", tc.name, op.Summary, tc.remark)
+		}
+		if op.Description != "" {
+			t.Errorf("%s 未显式配置描述时 operation.description 应为空，实际 %q", tc.name, op.Description)
+		}
+		var opFields map[string]json.RawMessage
+		if err := json.Unmarshal(tool.OpenApiSpec, &opFields); err != nil {
+			t.Fatalf("%s OpenApiSpec 非法: %v", tc.name, err)
+		}
+		if _, exists := opFields["description"]; exists {
+			t.Errorf("%s 未显式配置描述时不应写入 operation.description", tc.name)
+		}
+	}
+}
+
+func TestAiToolDescriptionNotAliasedWithCaller(t *testing.T) {
+	resetAiToolStateForTest(t)
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+
+	cfg := &AiToolConfig{Name: "desc_alias_post", Description: "原始描述"}
+	Post(&RequestHolder[aiMockReq, *aiMockResp]{
+		RouterGroup:  engine.Group("/api"),
+		RelativePath: "desc_alias",
+		Remark:       "备注",
+		AiTool:       cfg,
+		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
+			return &aiMockResp{}
+		},
+	})
+
+	cfg.Description = "调用方修改后的描述"
+
+	tool, ok := exportedAiTool("desc_alias_post")
+	if !ok {
+		t.Fatal("工具未导出")
+	}
+	if tool.Description != "原始描述" {
+		t.Errorf("已导出工具描述被调用方修改污染: %q", tool.Description)
+	}
+	if got := RequestApis[0].AiTool; got == nil || got.Description != "原始描述" {
+		t.Errorf("RequestApi 描述被调用方修改污染: %+v", got)
+	}
+}
+
 func TestBuildOpenApiSchemaKeepsReadOnlyExtension(t *testing.T) {
 	resetAiToolStateForTest(t)
 
