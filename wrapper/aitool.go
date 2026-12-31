@@ -156,7 +156,14 @@ func parametersFromSchema(schema map[string]any, in string) []map[string]any {
 	sort.Strings(names) // 稳定输出，避免 map 遍历顺序导致 schema 字节漂移
 	params := make([]map[string]any, 0, len(names))
 	for _, name := range names {
-		param := map[string]any{"name": name, "in": in, "schema": props[name]}
+		prop, _ := props[name].(map[string]any)
+		if prop == nil {
+			continue
+		}
+		if t, _ := prop["type"].(string); t == "object" {
+			continue // 嵌套对象无法通过 query 绑定，跳过
+		}
+		param := map[string]any{"name": name, "in": in, "schema": prop}
 		if required[name] {
 			param["required"] = true
 		}

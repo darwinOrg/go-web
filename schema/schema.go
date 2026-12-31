@@ -111,18 +111,27 @@ func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool) map
 			ft = ft.Elem()
 		}
 		if field.Anonymous && ft.Kind() == reflect.Struct && ft != timeType {
-			if !visiting[ft] {
-				embed := structSchema(ft, depth, visiting)
-				if props, ok := embed["properties"].(map[string]any); ok {
-					maps.Copy(properties, props)
-				}
-				if req, ok := embed["required"].([]string); ok {
-					for _, name := range req {
-						addRequired(name)
+			// 与 encoding/json 语义对齐：嵌入字段带 json/form tag 时，
+			// "-" 表示整体排除，带名字则按普通嵌套字段处理，无 tag 才展平。
+			tagged, skip := embeddedFieldTagState(field)
+			if skip {
+				continue
+			}
+			if !tagged {
+				if !visiting[ft] {
+					embed := structSchema(ft, depth, visiting)
+					if props, ok := embed["properties"].(map[string]any); ok {
+						maps.Copy(properties, props)
+					}
+					if req, ok := embed["required"].([]string); ok {
+						for _, name := range req {
+							addRequired(name)
+						}
 					}
 				}
+				continue
 			}
-			continue
+			// 带命名 tag：落到下方普通字段路径
 		}
 
 		if !field.IsExported() {
@@ -151,6 +160,25 @@ func structSchema(t reflect.Type, depth int, visiting map[reflect.Type]bool) map
 		schema["required"] = required
 	}
 	return schema
+}
+
+// embeddedFieldTagState 检查匿名嵌入字段的 json/form tag 状态：
+// skip 为 true 表示 tag 为 "-"（整体排除）；tagged 为 true 表示带命名 tag（按普通字段处理）。
+func embeddedFieldTagState(field reflect.StructField) (tagged, skip bool) {
+	for _, tag := range []string{"form", "json"} {
+		v := field.Tag.Get(tag)
+		if v == "" {
+			continue
+		}
+		parts := strings.Split(v, ",")
+		if parts[0] == "-" {
+			return tagged, len(parts) == 1 // json:"-," 表示字段名为 "-"，不算排除
+		}
+		if parts[0] != "" {
+			return true, false
+		}
+	}
+	return false, false
 }
 
 // fieldName 按 form > json > 字段名（首字母小写）的优先级解析参数名；

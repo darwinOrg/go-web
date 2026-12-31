@@ -162,6 +162,51 @@ func TestExportAiToolGet(t *testing.T) {
 	}
 }
 
+func TestExportAiToolGetSkipsObjectQueryParams(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "query",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	tool, ok := exportedAiTool("public_query_get")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+
+	var spec map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &spec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	params, _ := spec["parameters"].([]any)
+	var names []string
+	for _, p := range params {
+		if m, _ := p.(map[string]any); m != nil {
+			names = append(names, m["name"].(string))
+		}
+	}
+	for _, n := range names {
+		if n == "inner" {
+			t.Errorf("object-typed property should not become a query param, params: %v", names)
+		}
+	}
+	if !containsStr(names, "name") || !containsStr(names, "tags") {
+		t.Errorf("scalar and array query params should be kept, params: %v", names)
+	}
+}
+
+func containsStr(list []string, target string) bool {
+	for _, v := range list {
+		if v == target {
+			return true
+		}
+	}
+	return false
+}
+
 func TestBuildObjectSchemaEnhancements(t *testing.T) {
 	objSchema := schema.BuildObjectSchema(&aiEnhancedReq{}, 3)
 	props := objSchema["properties"].(map[string]any)

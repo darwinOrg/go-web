@@ -144,6 +144,45 @@ func TestBuildObjectSchemaDepthExhaustionKeepsScalars(t *testing.T) {
 	}
 }
 
+type SharedExcludedBase struct {
+	Value string `json:"value"`
+}
+
+type SharedNamedBase struct {
+	Inner string `json:"inner" binding:"required"`
+}
+
+type sharedTaggedEmbedReq struct {
+	SharedExcludedBase `json:"-"`
+	SharedNamedBase    `json:"named"`
+	Plain              string `json:"plain"`
+}
+
+func TestBuildObjectSchemaEmbeddedTags(t *testing.T) {
+	s := BuildObjectSchema(&sharedTaggedEmbedReq{}, DefaultDepth)
+	props, _ := s["properties"].(map[string]any)
+
+	// 嵌入字段 json:"-" 应整体排除（与 encoding/json 语义一致）
+	if _, ok := props["value"]; ok {
+		t.Errorf(`embedded field with json:"-" should be excluded: %v`, props)
+	}
+	// 带命名 tag 的嵌入字段应作为嵌套对象而非展平
+	named, ok := props["named"].(map[string]any)
+	if !ok || named["type"] != "object" {
+		t.Fatalf(`embedded field with json name should be a nested object: %v`, props["named"])
+	}
+	namedProps, _ := named["properties"].(map[string]any)
+	if _, ok := namedProps["inner"]; !ok {
+		t.Errorf("named embedded field should keep its properties: %v", named)
+	}
+	if req, _ := named["required"].([]string); len(req) != 1 || req[0] != "inner" {
+		t.Errorf("named embedded field required wrong: %v", named["required"])
+	}
+	if _, ok := props["plain"]; !ok {
+		t.Errorf("plain field missing: %v", props)
+	}
+}
+
 func nestedProperty(t *testing.T, root map[string]any, path ...string) map[string]any {
 	t.Helper()
 	cur := root

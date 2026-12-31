@@ -141,6 +141,34 @@ func TestBuildApiPathsSamePathMultipleMethods(t *testing.T) {
 	}
 }
 
+type swaggerStructArrayReq struct {
+	Users []swaggerUserReq `form:"users" json:"users"`
+	IDs   []int            `form:"ids" json:"ids"`
+}
+
+func TestBuildGetParametersSkipsStructArray(t *testing.T) {
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "GET", BasePath: "/test", RelativePath: "arr", RequestObject: &swaggerStructArrayReq{}},
+		},
+	})
+
+	item, ok := props.Paths.Paths["/test/arr"]
+	if !ok || item.Get == nil {
+		t.Fatalf("missing GET /test/arr, paths: %+v", props.Paths.Paths)
+	}
+	params := map[string]spec.Parameter{}
+	for _, p := range item.Get.Parameters {
+		params[p.Name] = p
+	}
+	if _, ok := params["users"]; ok {
+		t.Errorf("struct array should be skipped as query param: %+v", item.Get.Parameters)
+	}
+	if ids, ok := params["ids"]; !ok || ids.Type != "array" || ids.Items == nil || ids.Items.Type != "integer" {
+		t.Errorf("int array query param should be kept: %+v", params["ids"])
+	}
+}
+
 func findParam(params []spec.Parameter, name, in string) *spec.Parameter {
 	for i := range params {
 		if params[i].Name == name && params[i].In == in {

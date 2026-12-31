@@ -269,7 +269,11 @@ func buildGetParameters(tpe reflect.Type) []spec.Parameter {
 		p.Description, _ = prop["description"].(string)
 		p.Required = required[name]
 		if typeStr == "array" {
-			p.Items = itemsFromSchema(prop["items"])
+			items, _ := prop["items"].(map[string]any)
+			if it, _ := items["type"].(string); it == "object" {
+				continue // 结构体数组无法通过 query 绑定，跳过
+			}
+			p.Items = itemsFromSchema(items)
 		}
 		parameters = append(parameters, p)
 	}
