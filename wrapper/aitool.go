@@ -76,7 +76,12 @@ func exportAiTool(api *RequestApi) {
 	fullPath := joinApiPath(api.BasePath, api.RelativePath)
 	openApiPath := ginPathToOpenApi(fullPath)
 	name := uniqueToolName(toolName(api.Method, fullPath), api.Method, openApiPath)
-	objectSchema := schema.BuildObjectSchema(api.RequestObject, schema.DefaultDepth)
+	// body 走 JSON 绑定（json tag），其余方法走 query/form 绑定（form tag）。
+	tagPriority := schema.TagFormFirst
+	if isBodyMethod(api.Method) {
+		tagPriority = schema.TagJsonOnly
+	}
+	objectSchema := schema.BuildObjectSchemaWithTags(api.RequestObject, schema.DefaultDepth, tagPriority)
 
 	operation := map[string]any{
 		"operationId": name,
@@ -162,7 +167,8 @@ func upsertExportedAiTool(tool *AiTool) {
 func responseObj(respObj any) map[string]any {
 	resp := map[string]any{"description": "OK"}
 	if respObj != nil {
-		if objectSchema := schema.BuildObjectSchema(respObj, schema.DefaultDepth); objectSchema != nil {
+		// 响应始终是 JSON，字段名按 json tag 解析。
+		if objectSchema := schema.BuildObjectSchemaWithTags(respObj, schema.DefaultDepth, schema.TagJsonOnly); objectSchema != nil {
 			resp["content"] = map[string]any{"application/json": map[string]any{"schema": objectSchema}}
 		}
 	}

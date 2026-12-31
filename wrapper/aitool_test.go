@@ -162,6 +162,73 @@ func TestExportAiToolGet(t *testing.T) {
 	}
 }
 
+type aiTagPriorityReq struct {
+	Code string `form:"codeForm" json:"codeJson"`
+}
+
+type aiTagPriorityResp struct {
+	Out string `form:"outForm" json:"outJson"`
+}
+
+func TestExportAiToolSchemaTagsMatchBinding(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	// POST：body 与响应均为 JSON 绑定，应使用 json tag 名
+	exportAiTool(&RequestApi{
+		Method:         "POST",
+		BasePath:       "/public",
+		RelativePath:   "tag",
+		RequestObject:  &aiTagPriorityReq{},
+		ResponseObject: &aiTagPriorityResp{},
+		ExportAiTool:   true,
+	})
+	tool, ok := exportedAiTool("public_tag_post")
+	if !ok {
+		t.Fatalf("tool not exported, got: %v", ExportedAiTools)
+	}
+	var input map[string]any
+	if err := json.Unmarshal(tool.InputSchema, &input); err != nil {
+		t.Fatalf("invalid input schema: %v", err)
+	}
+	props, _ := input["properties"].(map[string]any)
+	if _, ok := props["codeJson"]; !ok {
+		t.Errorf("body schema should use json tag name: %s", tool.InputSchema)
+	}
+	if _, ok := props["codeForm"]; ok {
+		t.Errorf("body schema should not use form tag name: %s", tool.InputSchema)
+	}
+	var op map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &op); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	if leaf := deepResponseProperty(t, op, "outJson"); leaf["type"] != "string" {
+		t.Errorf("response schema should use json tag name: %s", tool.OpenApiSpec)
+	}
+
+	// GET：query 走 form 绑定，应使用 form tag 名
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "tag",
+		RequestObject: &aiTagPriorityReq{},
+		ExportAiTool:  true,
+	})
+	getTool, ok := exportedAiTool("public_tag_get")
+	if !ok {
+		t.Fatalf("get tool not exported, got: %v", ExportedAiTools)
+	}
+	var getSpec map[string]any
+	if err := json.Unmarshal(getTool.OpenApiSpec, &getSpec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	if findParamMap(t, getSpec, "codeForm", "query") == nil {
+		t.Errorf("query param should use form tag name: %s", getTool.OpenApiSpec)
+	}
+	if findParamMap(t, getSpec, "codeJson", "query") != nil {
+		t.Errorf("query param should not use json tag name: %s", getTool.OpenApiSpec)
+	}
+}
+
 func TestExportAiToolDeclaresPathParameters(t *testing.T) {
 	resetAiToolStateForTest(t)
 

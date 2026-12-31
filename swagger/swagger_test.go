@@ -169,6 +169,57 @@ func TestBuildGetParametersSkipsStructArray(t *testing.T) {
 	}
 }
 
+type swaggerTagReq struct {
+	Code string `form:"codeForm" json:"codeJson"`
+}
+
+type swaggerTagResp struct {
+	Out string `form:"outForm" json:"outJson"`
+}
+
+func TestSwaggerSchemaTagsMatchBinding(t *testing.T) {
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "POST", BasePath: "/test", RelativePath: "tag", RequestObject: &swaggerTagReq{}, ResponseObject: &swaggerTagResp{}},
+			{Method: "GET", BasePath: "/test", RelativePath: "tag", RequestObject: &swaggerTagReq{}},
+		},
+	})
+
+	item, ok := props.Paths.Paths["/test/tag"]
+	if !ok || item.Post == nil || item.Get == nil {
+		t.Fatalf("missing /test/tag operations: %+v", props.Paths.Paths)
+	}
+
+	bodyParam := findParam(item.Post.Parameters, "body", "body")
+	if bodyParam == nil || bodyParam.Schema == nil {
+		t.Fatalf("post body param missing: %+v", item.Post.Parameters)
+	}
+	if _, ok := bodyParam.Schema.Properties["codeJson"]; !ok {
+		t.Errorf("body schema should use json tag name: %+v", bodyParam.Schema.Properties)
+	}
+	if _, ok := bodyParam.Schema.Properties["codeForm"]; ok {
+		t.Errorf("body schema should not use form tag name: %+v", bodyParam.Schema.Properties)
+	}
+
+	resp := item.Post.Responses.StatusCodeResponses[http.StatusOK]
+	if resp.Schema == nil {
+		t.Fatalf("response schema missing")
+	}
+	if _, ok := resp.Schema.Properties["outJson"]; !ok {
+		t.Errorf("response schema should use json tag name: %+v", resp.Schema.Properties)
+	}
+	if _, ok := resp.Schema.Properties["outForm"]; ok {
+		t.Errorf("response schema should not use form tag name: %+v", resp.Schema.Properties)
+	}
+
+	if findParam(item.Get.Parameters, "codeForm", "query") == nil {
+		t.Errorf("query param should use form tag name: %+v", item.Get.Parameters)
+	}
+	if findParam(item.Get.Parameters, "codeJson", "query") != nil {
+		t.Errorf("query param should not use json tag name: %+v", item.Get.Parameters)
+	}
+}
+
 func findParam(params []spec.Parameter, name, in string) *spec.Parameter {
 	for i := range params {
 		if params[i].Name == name && params[i].In == in {

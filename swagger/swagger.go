@@ -68,6 +68,7 @@ func ExportSwaggerFile(req *ExportSwaggerRequest) string {
 	return filename
 }
 
+// CreateSchemaForObject 为 JSON body / 响应对象生成 schema，字段名按 json tag 解析。
 func CreateSchemaForObject(obj any) *spec.Schema {
 	if obj == nil {
 		return nil
@@ -82,7 +83,8 @@ func createSchemaForType(tpe reflect.Type) *spec.Schema {
 	for tpe.Kind() == reflect.Pointer {
 		tpe = tpe.Elem()
 	}
-	raw := schema.BuildSchemaForType(tpe, schema.DefaultDepth)
+	// 用于 body / 响应 schema，均为 JSON 绑定，字段名按 json tag 解析。
+	raw := schema.BuildSchemaForTypeWithTags(tpe, schema.DefaultDepth, schema.TagJsonOnly)
 	if raw == nil {
 		return nil
 	}
@@ -244,7 +246,8 @@ func buildGetParameters(tpe reflect.Type) []spec.Parameter {
 		return parameters
 	}
 
-	objSchema := schema.BuildSchemaForType(tpe, schema.DefaultDepth)
+	// query 参数走 form 绑定，字段名按 form > json 解析。
+	objSchema := schema.BuildSchemaForTypeWithTags(tpe, schema.DefaultDepth, schema.TagFormFirst)
 	props, _ := objSchema["properties"].(map[string]any)
 	required := requiredSet(objSchema["required"])
 

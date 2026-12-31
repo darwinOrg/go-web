@@ -144,6 +144,40 @@ func TestBuildObjectSchemaDepthExhaustionKeepsScalars(t *testing.T) {
 	}
 }
 
+type sharedTagPriorityReq struct {
+	Code string `form:"codeForm" json:"codeJson"`
+	Only string `json:"only"`
+}
+
+func TestBuildObjectSchemaTagPriority(t *testing.T) {
+	query := BuildObjectSchemaWithTags(&sharedTagPriorityReq{}, DefaultDepth, TagFormFirst)
+	qprops, _ := query["properties"].(map[string]any)
+	if _, ok := qprops["codeForm"]; !ok {
+		t.Errorf("query schema should use form tag name: %v", qprops)
+	}
+	if _, ok := qprops["codeJson"]; ok {
+		t.Errorf("query schema should not use json tag name: %v", qprops)
+	}
+
+	body := BuildObjectSchemaWithTags(&sharedTagPriorityReq{}, DefaultDepth, TagJsonOnly)
+	bprops, _ := body["properties"].(map[string]any)
+	if _, ok := bprops["codeJson"]; !ok {
+		t.Errorf("body schema should use json tag name: %v", bprops)
+	}
+	if _, ok := bprops["codeForm"]; ok {
+		t.Errorf("body schema should not use form tag name: %v", bprops)
+	}
+	if _, ok := bprops["only"]; !ok {
+		t.Errorf("json-only field should still be present: %v", bprops)
+	}
+
+	// 默认 API 保持 form 优先，兼容既有调用方
+	def := BuildObjectSchema(&sharedTagPriorityReq{}, DefaultDepth)
+	if _, ok := def["properties"].(map[string]any)["codeForm"]; !ok {
+		t.Errorf("default API should keep form-first behavior: %v", def)
+	}
+}
+
 type SharedExcludedBase struct {
 	Value string `json:"value"`
 }
