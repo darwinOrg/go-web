@@ -3,6 +3,7 @@ package wrapper
 import (
 	"encoding/json"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -292,6 +293,77 @@ func findParamMap(t *testing.T, spec map[string]any, name, in string) map[string
 		}
 	}
 	return nil
+}
+
+func TestExportAiToolInputSchemaCoversBindableInput(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	exportAiTool(&RequestApi{
+		Method:        "POST",
+		BasePath:      "/public",
+		RelativePath:  "post/:id",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	exportAiTool(&RequestApi{
+		Method:        "GET",
+		BasePath:      "/public",
+		RelativePath:  "detail/:id/sub/:subId",
+		RequestObject: &aiMockReq{},
+		ExportAiTool:  true,
+	})
+	exportAiTool(&RequestApi{
+		Method:        "DELETE",
+		BasePath:      "/public",
+		RelativePath:  "item/:id",
+		RequestObject: nil,
+		ExportAiTool:  true,
+	})
+
+	cases := []struct {
+		name     string
+		tool     string
+		props    map[string]bool // 应出现的属性
+		absent   []string        // 不应出现的属性
+		required []string
+	}{
+		{"body 方法合并 body 字段与路径参数", "public_post_id_post",
+			map[string]bool{"id": true, "name": true, "inner": true}, nil, []string{"name", "id"}},
+		{"query 方法只保留可绑定字段并包含路径参数", "public_detail_id_sub_subid_get",
+			map[string]bool{"id": true, "subId": true, "name": true, "tags": true}, []string{"inner"}, []string{"name", "id", "subId"}},
+		{"无请求体接口仅含路径参数", "public_item_id_delete",
+			map[string]bool{"id": true}, []string{"name"}, []string{"id"}},
+	}
+	for _, c := range cases {
+		tool, ok := exportedAiTool(c.tool)
+		if !ok {
+			t.Fatalf("%s: tool not exported, got: %v", c.name, ExportedAiTools)
+		}
+		var input struct {
+			Properties map[string]any `json:"properties"`
+			Required   []string       `json:"required"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &input); err != nil {
+			t.Fatalf("%s: invalid input schema: %v", c.name, err)
+		}
+		for name := range c.props {
+			if _, ok := input.Properties[name]; !ok {
+				t.Errorf("%s: input schema missing %q: %s", c.name, name, tool.InputSchema)
+			}
+		}
+		for _, name := range c.absent {
+			if _, ok := input.Properties[name]; ok {
+				t.Errorf("%s: input schema should not contain %q: %s", c.name, name, tool.InputSchema)
+			}
+		}
+		if strings.Join(input.Required, ",") != strings.Join(c.required, ",") {
+			t.Errorf("%s: required = %v, want %v", c.name, input.Required, c.required)
+		}
+		// 路径参数为必填字符串
+		if p, ok := input.Properties["id"].(map[string]any); !ok || p["type"] != "string" {
+			t.Errorf("%s: path param should be a string property: %s", c.name, tool.InputSchema)
+		}
+	}
 }
 
 func TestExportAiToolNameCollisionKeepsBothApis(t *testing.T) {

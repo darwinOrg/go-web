@@ -169,6 +169,28 @@ func TestBuildGetParametersSkipsStructArray(t *testing.T) {
 	}
 }
 
+type swaggerAnyQueryReq struct {
+	Any   any             `json:"any"`
+	Raw   json.RawMessage `json:"raw"`
+	Plain string          `json:"plain"`
+}
+
+func TestBuildGetParametersSkipsUnconstrainedTypes(t *testing.T) {
+	props := BuildSwaggerProps(&ExportSwaggerRequest{
+		RequestApis: []*wrapper.RequestApi{
+			{Method: "GET", BasePath: "/test", RelativePath: "any", RequestObject: &swaggerAnyQueryReq{}},
+		},
+	})
+	item, ok := props.Paths.Paths["/test/any"]
+	if !ok || item.Get == nil {
+		t.Fatalf("missing GET /test/any, paths: %+v", props.Paths.Paths)
+	}
+	// Swagger 2.0 的非 body 参数必须声明 type，any / json.RawMessage 无法表达，应跳过
+	if len(item.Get.Parameters) != 1 || item.Get.Parameters[0].Name != "plain" {
+		t.Errorf("only typed query params should be kept: %+v", item.Get.Parameters)
+	}
+}
+
 type swaggerTagReq struct {
 	Code string `form:"codeForm" json:"codeJson"`
 }

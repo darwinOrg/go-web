@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 	"time"
@@ -251,6 +252,34 @@ func TestBuildSchemaRecursiveSliceAndMap(t *testing.T) {
 	}
 	if got := BuildSchemaForType(reflect.TypeOf(recursiveMap{}), DefaultDepth); got["type"] != "object" {
 		t.Errorf("recursive map root wrong: %v", got)
+	}
+}
+
+type sharedNamedBytes []byte
+
+type sharedSpecialJSONReq struct {
+	Raw  json.RawMessage  `json:"raw"`
+	Blob sharedNamedBytes `json:"blob"`
+	Any  any              `json:"any"`
+	At   time.Time        `json:"at"`
+}
+
+func TestBuildSchemaSpecialJSONTypes(t *testing.T) {
+	props, _ := BuildObjectSchema(&sharedSpecialJSONReq{}, DefaultDepth)["properties"].(map[string]any)
+
+	// json.RawMessage 与 any 的实际输出不确定，应为不限定类型的 {}
+	for _, name := range []string{"raw", "any"} {
+		if got := props[name]; len(got.(map[string]any)) != 0 {
+			t.Errorf("%s should be an unconstrained schema, got: %v", name, got)
+		}
+	}
+	// 命名 []byte 与匿名 []byte 一样被序列化为 base64 字符串
+	if got := props["blob"].(map[string]any); got["type"] != "string" || got["format"] != "byte" {
+		t.Errorf("named []byte should map to base64 string, got: %v", got)
+	}
+	// time.Time 不应被 Marshaler 判定误伤
+	if got := props["at"].(map[string]any); got["type"] != "string" || got["format"] != "date-time" {
+		t.Errorf("time.Time should keep date-time string, got: %v", got)
 	}
 }
 

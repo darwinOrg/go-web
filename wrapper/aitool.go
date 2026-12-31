@@ -77,8 +77,9 @@ func exportAiTool(api *RequestApi) {
 	openApiPath := ginPathToOpenApi(fullPath)
 	name := uniqueToolName(toolName(api.Method, fullPath), api.Method, openApiPath)
 	// body 走 JSON 绑定（json tag），其余方法走 query/form 绑定（form tag）。
+	bodyMethod := isBodyMethod(api.Method)
 	tagPriority := schema.TagFormFirst
-	if isBodyMethod(api.Method) {
+	if bodyMethod {
 		tagPriority = schema.TagJsonOnly
 	}
 	objectSchema := schema.BuildObjectSchemaWithTags(api.RequestObject, schema.DefaultDepth, tagPriority)
@@ -94,7 +95,7 @@ func exportAiTool(api *RequestApi) {
 	// OpenAPI 3 要求路径模板中的每个参数都必须声明；path 参数在前，query 参数在后。
 	parameters := pathParameters(openApiPath)
 	if objectSchema != nil {
-		if isBodyMethod(api.Method) {
+		if bodyMethod {
 			operation["requestBody"] = map[string]any{
 				"required": true,
 				"content":  map[string]any{"application/json": map[string]any{"schema": objectSchema}},
@@ -107,10 +108,8 @@ func exportAiTool(api *RequestApi) {
 		operation["parameters"] = parameters
 	}
 
-	inputSchema := objectSchema
-	if inputSchema == nil {
-		inputSchema = map[string]any{"type": "object", "properties": map[string]any{}}
-	}
+	// InputSchema 是模型实际填写的入参，需包含路径参数，且 query 方法只保留可绑定的字段。
+	inputSchema := buildInputSchema(objectSchema, bodyMethod, parameters)
 	specBytes, _ := json.Marshal(operation)
 	inputBytes, _ := json.Marshal(inputSchema)
 	tool := &AiTool{
@@ -175,6 +174,54 @@ func responseObj(respObj any) map[string]any {
 	return resp
 }
 
+// buildInputSchema 生成模型填写入参用的 JSON Schema：body 方法合并 body 字段与路径参数，
+// 其余方法只包含路径参数与可绑定的 query 字段（与 operation 的参数声明保持一致）。
+func buildInputSchema(objectSchema map[string]any, bodyMethod bool, parameters []map[string]any) map[string]any {
+	properties := map[string]any{}
+	requiredSet := map[string]bool{}
+	var required []string
+
+	if objectSchema != nil {
+		props, _ := objectSchema["properties"].(map[string]any)
+		for name, raw := range props {
+			prop, _ := raw.(map[string]any)
+			if bodyMethod || isBindableQueryProp(prop) {
+				properties[name] = prop
+			}
+		}
+		if requiredNames, ok := objectSchema["required"].([]string); ok {
+			for _, name := range requiredNames {
+				if _, ok := properties[name]; ok {
+					requiredSet[name] = true
+					required = append(required, name)
+				}
+			}
+		}
+	}
+
+	// 路径参数对模型必填；与 body / query 字段重名时以路径参数为准
+	for _, param := range parameters {
+		if param["in"] != "path" {
+			continue
+		}
+		name, _ := param["name"].(string)
+		if name == "" {
+			continue
+		}
+		properties[name] = param["schema"]
+		if !requiredSet[name] {
+			requiredSet[name] = true
+			required = append(required, name)
+		}
+	}
+
+	inputSchema := map[string]any{"type": "object", "properties": properties}
+	if len(required) > 0 {
+		inputSchema["required"] = required
+	}
+	return inputSchema
+}
+
 func parametersFromSchema(schema map[string]any, in string) []map[string]any {
 	props, _ := schema["properties"].(map[string]any)
 	required := toStrSet(schema["required"])
@@ -186,19 +233,8 @@ func parametersFromSchema(schema map[string]any, in string) []map[string]any {
 	params := make([]map[string]any, 0, len(names))
 	for _, name := range names {
 		prop, _ := props[name].(map[string]any)
-		if prop == nil {
+		if !isBindableQueryProp(prop) {
 			continue
-		}
-		propType, _ := prop["type"].(string)
-		if propType == "object" {
-			continue // 嵌套对象无法通过 query 绑定，跳过
-		}
-		if propType == "array" {
-			if items, _ := prop["items"].(map[string]any); items != nil {
-				if it, _ := items["type"].(string); it == "object" {
-					continue // 结构体数组无法通过 query 绑定，跳过
-				}
-			}
 		}
 		param := map[string]any{"name": name, "in": in, "schema": prop}
 		if required[name] {
@@ -207,6 +243,23 @@ func parametersFromSchema(schema map[string]any, in string) []map[string]any {
 		params = append(params, param)
 	}
 	return params
+}
+
+// isBindableQueryProp 判断属性能否作为 query 参数被 gin 绑定：嵌套对象与结构体数组无法绑定，跳过。
+func isBindableQueryProp(prop map[string]any) bool {
+	if prop == nil {
+		return false
+	}
+	switch propType, _ := prop["type"].(string); propType {
+	case "object":
+		return false
+	case "array":
+		items, _ := prop["items"].(map[string]any)
+		it, _ := items["type"].(string)
+		return it != "object"
+	default:
+		return true
+	}
 }
 
 func toStrSet(v any) map[string]bool {

@@ -263,8 +263,8 @@ func buildGetParameters(tpe reflect.Type) []spec.Parameter {
 			continue
 		}
 		typeStr, _ := prop["type"].(string)
-		if typeStr == "object" { // map / 嵌套对象不适合作为 query 参数
-			continue
+		if typeStr == "" || typeStr == "object" {
+			continue // any / 自定义序列化类型与嵌套对象均无法作为 query 参数表达或绑定
 		}
 		p := *spec.QueryParam(name)
 		p.Type = typeStr

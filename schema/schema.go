@@ -2,6 +2,7 @@
 package schema
 
 import (
+	"encoding/json"
 	"maps"
 	"reflect"
 	"slices"
@@ -24,7 +25,9 @@ const (
 
 var (
 	timeType  = reflect.TypeOf(time.Time{})
-	bytesType = reflect.TypeOf([]byte(nil))
+	uint8Type = reflect.TypeOf(uint8(0))
+	// marshalerType 自定义 JSON 序列化的类型，其实际输出由 MarshalJSON 决定，无法按结构展开。
+	marshalerType = reflect.TypeOf((*json.Marshaler)(nil)).Elem()
 )
 
 // BuildObjectSchema 把请求 / 响应对象构建为 JSON Schema（{"type":"object", ...}）。
@@ -70,7 +73,11 @@ func buildSchemaForType(t reflect.Type, depth int, visiting map[reflect.Type]boo
 	if t == timeType {
 		return map[string]any{"type": "string", "format": "date-time"}
 	}
-	if t == bytesType {
+	if implementsMarshaler(t) {
+		return map[string]any{} // 输出由 MarshalJSON 决定（如 json.RawMessage），不限定类型
+	}
+	// encoding/json 把 []byte 及其命名类型序列化为 base64 字符串
+	if t.Kind() == reflect.Slice && t.Elem() == uint8Type {
 		return map[string]any{"type": "string", "format": "byte"}
 	}
 	switch t.Kind() {
@@ -79,7 +86,7 @@ func buildSchemaForType(t reflect.Type, depth int, visiting map[reflect.Type]boo
 	case reflect.Bool:
 		return map[string]any{"type": "boolean"}
 	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return map[string]any{"type": "integer"}
 	case reflect.Float32, reflect.Float64:
 		return map[string]any{"type": "number"}
@@ -100,9 +107,16 @@ func buildSchemaForType(t reflect.Type, depth int, visiting map[reflect.Type]boo
 			return map[string]any{"type": "object"}
 		}
 		return structSchema(t, depth, visiting, priority)
+	case reflect.Interface:
+		return map[string]any{} // any 可为任意 JSON，不限定类型
 	default:
 		return map[string]any{"type": "object"}
 	}
+}
+
+// implementsMarshaler 判断类型（或其指针）是否实现了 json.Marshaler，与 encoding/json 的判定一致。
+func implementsMarshaler(t reflect.Type) bool {
+	return t.Implements(marshalerType) || reflect.PointerTo(t).Implements(marshalerType)
 }
 
 // structSchema 构建结构体 schema；visiting 记录递归路径上的类型，防止自引用无限递归。
