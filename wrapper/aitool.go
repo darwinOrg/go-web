@@ -13,7 +13,7 @@ import (
 
 // AiTool 描述一个导出给大模型调用的接口工具。
 type AiTool struct {
-	Name        string // 工具名，由 method + path 派生
+	Name        string // 工具名，取自 RequestApi.AiToolName
 	Description string // 接口备注(RequestHolder.Remark)
 	Method      string
 	Path        string          // 完整路径，gin 风格参数(:id)已转为 OpenAPI 风格({id})
@@ -29,7 +29,7 @@ var (
 	aiToolMu sync.RWMutex
 
 	// ExportedAiTools 已导出的 AI 工具列表，外部可直接读取。
-	// 由 ExportAiTool=true 的接口自动维护，写入采用 copy-on-write；
+	// 由 AiToolName 非空的接口自动维护，写入采用 copy-on-write；
 	// 并发读取建议使用 GetOpenApiSchema（内部加锁）或自行同步。
 	ExportedAiTools []*AiTool
 )
@@ -83,7 +83,12 @@ var openApiOperations = map[string]bool{
 }
 
 func exportAiTool(api *RequestApi) {
-	if api == nil || !api.ExportAiTool {
+	if api == nil {
+		return
+	}
+	// 工具名即导出开关：未指定名称的接口不导出。
+	baseName := strings.TrimSpace(api.AiToolName)
+	if baseName == "" {
 		return
 	}
 
@@ -91,7 +96,6 @@ func exportAiTool(api *RequestApi) {
 	method := strings.ToUpper(strings.TrimSpace(api.Method))
 	fullPath := joinApiPath(api.BasePath, api.RelativePath)
 	openApiPath, pathParamNames := ginPathToOpenApi(fullPath)
-	baseName := toolName(method, fullPath)
 	// body 走 JSON 绑定（json tag），其余方法走 query/form 绑定（form tag）。
 	bodyMethod := isBodyMethod(method)
 	tagPriority := schema.TagFormFirst
@@ -305,14 +309,11 @@ func toStrSet(v any) map[string]bool {
 	return set
 }
 
-// ---- path / name helpers ----
+// ---- path helpers ----
 
-var (
-	// ginPathParamRe 匹配 gin 的 :param / *param。参数名一直延伸到下一个 '/'（gin 自身规则，
-	// 名称可含 - . 等字符），不能包含 ':' '*'（gin 注册时会 panic），也排除 '{' '}' 以免生成非法路径模板。
-	ginPathParamRe = regexp.MustCompile(`[:*]([^/:*{}]+)`)
-	toolNameRe     = regexp.MustCompile(`[^a-zA-Z0-9]+`)
-)
+// ginPathParamRe 匹配 gin 的 :param / *param。参数名一直延伸到下一个 '/'（gin 自身规则，
+// 名称可含 - . 等字符），不能包含 ':' '*'（gin 注册时会 panic），也排除 '{' '}' 以免生成非法路径模板。
+var ginPathParamRe = regexp.MustCompile(`[:*]([^/:*{}]+)`)
 
 // pathParameters 为路径参数生成必填的 path 参数声明（OpenAPI 3 要求路径模板中的每个参数都必须声明）。
 func pathParameters(names []string) []map[string]any {
@@ -359,21 +360,6 @@ func ginPathToOpenApi(path string) (string, []string) {
 		return "{" + name + "}"
 	})
 	return openApiPath, names
-}
-
-func toolName(method, path string) string {
-	// 只保留 [a-zA-Z0-9_]，其余转下划线，保证可作为 function tool / MCP 工具名
-	name := strings.Trim(strings.ToLower(toolNameRe.ReplaceAllString(path, "_")), "_")
-	suffix := strings.ToLower(method)
-	if name == "" {
-		name = suffix
-	} else {
-		name += "_" + suffix
-	}
-	if name == "" {
-		name = "tool"
-	}
-	return name
 }
 
 func isBodyMethod(method string) bool {

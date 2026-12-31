@@ -88,7 +88,7 @@ func TestExportAiToolPost(t *testing.T) {
 		Remark:         "测试post接口",
 		RequestObject:  &aiMockReq{},
 		ResponseObject: &aiMockResp{},
-		ExportAiTool:   true,
+		AiToolName:     "public_post_id_post",
 	})
 
 	tool, ok := exportedAiTool("public_post_id_post")
@@ -136,7 +136,7 @@ func TestExportAiToolGet(t *testing.T) {
 		Remark:         "测试get接口",
 		RequestObject:  &aiMockReq{},
 		ResponseObject: &aiMockResp{},
-		ExportAiTool:   true,
+		AiToolName:     "public_get_get",
 	})
 
 	tool, ok := exportedAiTool("public_get_get")
@@ -181,7 +181,7 @@ func TestExportAiToolSchemaTagsMatchBinding(t *testing.T) {
 		RelativePath:   "tag",
 		RequestObject:  &aiTagPriorityReq{},
 		ResponseObject: &aiTagPriorityResp{},
-		ExportAiTool:   true,
+		AiToolName:     "public_tag_post",
 	})
 	tool, ok := exportedAiTool("public_tag_post")
 	if !ok {
@@ -212,7 +212,7 @@ func TestExportAiToolSchemaTagsMatchBinding(t *testing.T) {
 		BasePath:      "/public",
 		RelativePath:  "tag",
 		RequestObject: &aiTagPriorityReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_tag_get",
 	})
 	getTool, ok := exportedAiTool("public_tag_get")
 	if !ok {
@@ -238,7 +238,7 @@ func TestExportAiToolDeclaresPathParameters(t *testing.T) {
 		BasePath:      "/public",
 		RelativePath:  "post/:id",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_post_id_post",
 	})
 	tool, ok := exportedAiTool("public_post_id_post")
 	if !ok {
@@ -263,7 +263,7 @@ func TestExportAiToolDeclaresPathParameters(t *testing.T) {
 		BasePath:      "/public",
 		RelativePath:  "detail/:id/sub/:subId",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_detail_id_sub_subid_get",
 	})
 	detailTool, ok := exportedAiTool("public_detail_id_sub_subid_get")
 	if !ok {
@@ -303,21 +303,21 @@ func TestExportAiToolInputSchemaCoversBindableInput(t *testing.T) {
 		BasePath:      "/public",
 		RelativePath:  "post/:id",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_post_id_post",
 	})
 	exportAiTool(&RequestApi{
 		Method:        "GET",
 		BasePath:      "/public",
 		RelativePath:  "detail/:id/sub/:subId",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_detail_id_sub_subid_get",
 	})
 	exportAiTool(&RequestApi{
 		Method:        "DELETE",
 		BasePath:      "/public",
 		RelativePath:  "item/:id",
 		RequestObject: nil,
-		ExportAiTool:  true,
+		AiToolName:    "public_item_id_delete",
 	})
 
 	cases := []struct {
@@ -369,8 +369,8 @@ func TestExportAiToolInputSchemaCoversBindableInput(t *testing.T) {
 func TestExportAiToolNameCollisionKeepsBothApis(t *testing.T) {
 	resetAiToolStateForTest(t)
 
-	dashApi := &RequestApi{Method: "GET", BasePath: "/user-info", ExportAiTool: true}
-	underscoreApi := &RequestApi{Method: "GET", BasePath: "/user_info", ExportAiTool: true}
+	dashApi := &RequestApi{Method: "GET", BasePath: "/user-info", AiToolName: "user_info_get"}
+	underscoreApi := &RequestApi{Method: "GET", BasePath: "/user_info", AiToolName: "user_info_get"}
 	exportAiTool(dashApi)
 	exportAiTool(underscoreApi)
 
@@ -424,7 +424,7 @@ func TestExportAiToolGetSkipsStructArrayQueryParams(t *testing.T) {
 		BasePath:      "/public",
 		RelativePath:  "array",
 		RequestObject: &aiArrayReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_array_get",
 	})
 	tool, ok := exportedAiTool("public_array_get")
 	if !ok {
@@ -450,7 +450,7 @@ func TestExportAiToolGetSkipsObjectQueryParams(t *testing.T) {
 		BasePath:      "/public",
 		RelativePath:  "query",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_query_get",
 	})
 	tool, ok := exportedAiTool("public_query_get")
 	if !ok {
@@ -572,7 +572,7 @@ func TestExportAiToolDeepNestedSchema(t *testing.T) {
 		RelativePath:   "deep",
 		RequestObject:  &aiDeepL1{},
 		ResponseObject: &aiDeepL1{},
-		ExportAiTool:   true,
+		AiToolName:     "public_deep_post",
 	})
 
 	tool, ok := exportedAiTool("public_deep_post")
@@ -616,7 +616,7 @@ func TestExportAiToolWithoutRequestObject(t *testing.T) {
 		BasePath:     "/public",
 		RelativePath: "health",
 		Remark:       "健康检查",
-		ExportAiTool: true,
+		AiToolName:   "public_health_get",
 	})
 
 	tool, ok := exportedAiTool("public_health_get")
@@ -647,7 +647,7 @@ func TestExportAiToolPathNormalizationAndCatchAll(t *testing.T) {
 		BasePath:      "/api/",
 		RelativePath:  "/user/:id",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "api_user_id_get",
 	})
 	tool, ok := exportedAiTool("api_user_id_get")
 	if !ok {
@@ -661,7 +661,7 @@ func TestExportAiToolPathNormalizationAndCatchAll(t *testing.T) {
 		Method:       "GET",
 		BasePath:     "/api",
 		RelativePath: "files/*filepath",
-		ExportAiTool: true,
+		AiToolName:   "api_files_filepath_get",
 	})
 	tool, ok = exportedAiTool("api_files_filepath_get")
 	if !ok {
@@ -680,7 +680,7 @@ func TestExportAiToolQueryParameterOrderStable(t *testing.T) {
 		BasePath:      "/public",
 		RelativePath:  "ordered",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_ordered_get",
 	}
 	exportAiTool(api)
 	first, ok := exportedAiTool("public_ordered_get")
@@ -715,41 +715,41 @@ func TestExportAiToolQueryParameterOrderStable(t *testing.T) {
 	}
 }
 
-func TestExportAiToolOnlyFlaggedAndDedup(t *testing.T) {
+func TestExportAiToolOnlyNamedAndDedup(t *testing.T) {
 	resetAiToolStateForTest(t)
-	flagged := &RequestApi{
+	named := &RequestApi{
 		Method:        "GET",
 		BasePath:      "/public",
 		RelativePath:  "enabled",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_enabled_get",
 	}
 	RequestApis = []*RequestApi{
 		{Method: "GET", BasePath: "/public", RelativePath: "private", RequestObject: &aiMockReq{}},
-		flagged,
+		named,
 	}
 
 	exportAiTool(RequestApis[0])
 	if exportedAiToolCount() != 0 {
-		t.Fatalf("unflagged api should not be exported, got: %v", ExportedAiTools)
+		t.Fatalf("api without tool name should not be exported, got: %v", ExportedAiTools)
 	}
 
-	exportAiTool(flagged)
+	exportAiTool(named)
 	if exportedAiToolCount() != 1 {
-		t.Fatalf("flagged api should be exported, got: %v", ExportedAiTools)
+		t.Fatalf("named api should be exported, got: %v", ExportedAiTools)
 	}
 	if _, ok := exportedAiTool("public_enabled_get"); !ok {
-		t.Fatalf("flagged api should be exported, got: %v", ExportedAiTools)
+		t.Fatalf("named api should be exported, got: %v", ExportedAiTools)
 	}
 
 	// 重复导出不产生重复项
-	exportAiTool(flagged)
+	exportAiTool(named)
 	if exportedAiToolCount() != 1 {
 		t.Fatalf("expected deduplicated tools, got: %v", ExportedAiTools)
 	}
 }
 
-func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
+func TestAppendRequestApiPropagatesAiToolName(t *testing.T) {
 	resetAiToolStateForTest(t)
 
 	gin.SetMode(gin.TestMode)
@@ -760,7 +760,7 @@ func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
 		RouterGroup:  group,
 		RelativePath: "hidden",
 		Remark:       "不导出",
-		ExportAiTool: false,
+
 		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
 			return &aiMockResp{}
 		},
@@ -769,7 +769,7 @@ func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
 		RouterGroup:  group,
 		RelativePath: "exposed",
 		Remark:       "导出",
-		ExportAiTool: true,
+		AiToolName:   "api_exposed_post",
 		BizHandler: func(c *gin.Context, dc *dgctx.DgContext, req *aiMockReq) *aiMockResp {
 			return &aiMockResp{}
 		},
@@ -778,8 +778,8 @@ func TestAppendRequestApiPropagatesExportAiTool(t *testing.T) {
 	if len(RequestApis) != 2 {
 		t.Fatalf("RequestApis len = %d", len(RequestApis))
 	}
-	if RequestApis[0].ExportAiTool || !RequestApis[1].ExportAiTool {
-		t.Fatalf("ExportAiTool not propagated: %v, %v", RequestApis[0].ExportAiTool, RequestApis[1].ExportAiTool)
+	if RequestApis[0].AiToolName != "" || RequestApis[1].AiToolName != "api_exposed_post" {
+		t.Fatalf("AiToolName not propagated: %q, %q", RequestApis[0].AiToolName, RequestApis[1].AiToolName)
 	}
 	if exportedAiToolCount() != 1 {
 		t.Fatalf("expected only 1 exported tool, got: %v", ExportedAiTools)
@@ -806,7 +806,7 @@ func TestGetOpenApiSchema(t *testing.T) {
 		RelativePath:  "post/:id",
 		Remark:        "测试post接口",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_post_id_post",
 	})
 	exportAiTool(&RequestApi{
 		Method:        "GET",
@@ -863,7 +863,7 @@ func TestAiToolExportConcurrentAccess(t *testing.T) {
 		BasePath:      "/public",
 		RelativePath:  "concurrent",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "public_concurrent_get",
 	}
 
 	var wg sync.WaitGroup
@@ -896,7 +896,7 @@ func TestExportAiToolGinParamNamesWithSpecialChars(t *testing.T) {
 		BasePath:      "/api",
 		RelativePath:  "users/:user-id/roles/:role.id",
 		RequestObject: &aiMockReq{},
-		ExportAiTool:  true,
+		AiToolName:    "api_users_user_id_roles_role_id_get",
 	})
 
 	tool, ok := exportedAiTool("api_users_user_id_roles_role_id_get")
@@ -926,7 +926,7 @@ func TestExportAiToolIgnoresLiteralBraces(t *testing.T) {
 		Method:       "GET",
 		BasePath:     "/api",
 		RelativePath: "lit/{id}",
-		ExportAiTool: true,
+		AiToolName:   "api_lit_id_get",
 	})
 
 	tool, ok := exportedAiTool("api_lit_id_get")
@@ -948,8 +948,8 @@ func TestExportAiToolIgnoresLiteralBraces(t *testing.T) {
 func TestExportAiToolMethodCaseNormalized(t *testing.T) {
 	resetAiToolStateForTest(t)
 
-	exportAiTool(&RequestApi{Method: "get", BasePath: "/api", RelativePath: "case", ExportAiTool: true})
-	exportAiTool(&RequestApi{Method: "GET", BasePath: "/api", RelativePath: "case", ExportAiTool: true})
+	exportAiTool(&RequestApi{Method: "get", BasePath: "/api", RelativePath: "case", AiToolName: "api_case_get"})
+	exportAiTool(&RequestApi{Method: "GET", BasePath: "/api", RelativePath: "case", AiToolName: "api_case_get"})
 
 	if got := exportedAiToolCount(); got != 1 {
 		t.Fatalf("same api with different method case should dedupe, got %d", got)
@@ -977,7 +977,7 @@ func TestExportAiToolSkipsUnconstrainedQueryProps(t *testing.T) {
 		BasePath:      "/api",
 		RelativePath:  "unconstrained",
 		RequestObject: &aiUnconstrainedReq{},
-		ExportAiTool:  true,
+		AiToolName:    "api_unconstrained_get",
 	})
 
 	tool, ok := exportedAiTool("api_unconstrained_get")
@@ -1009,17 +1009,54 @@ func TestExportAiToolSkipsUnconstrainedQueryProps(t *testing.T) {
 	}
 }
 
-func TestExportAiToolRootPathToolName(t *testing.T) {
+func TestExportAiToolUsesExplicitNameVerbatim(t *testing.T) {
 	resetAiToolStateForTest(t)
 
-	exportAiTool(&RequestApi{Method: "GET", ExportAiTool: true})
+	// 工具名完全由 AiToolName 决定：不受路径 / 方法派生影响，也不会被改写大小写或字符
+	exportAiTool(&RequestApi{
+		Method:       "GET",
+		BasePath:     "/api",
+		RelativePath: "a/very/long/path/that/would/exceed/the/provider/tool/name/limit/:id",
+		AiToolName:   "Get-User-Profile",
+	})
 
-	tool, ok := exportedAiTool("get")
+	tool, ok := exportedAiTool("Get-User-Profile")
 	if !ok {
-		t.Fatalf("root path tool name should not start with underscore, got: %v", ExportedAiTools)
+		t.Fatalf("explicit tool name should be used verbatim, got: %v", ExportedAiTools)
 	}
-	if tool.Path != "/" {
-		t.Errorf("path = %s, want /", tool.Path)
+	if tool.Path != "/api/a/very/long/path/that/would/exceed/the/provider/tool/name/limit/{id}" {
+		t.Errorf("path = %s", tool.Path)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal(tool.OpenApiSpec, &spec); err != nil {
+		t.Fatalf("invalid spec: %v", err)
+	}
+	if spec["operationId"] != "Get-User-Profile" {
+		t.Errorf("operationId = %v, want Get-User-Profile", spec["operationId"])
+	}
+
+	// 根路径同样按显式名称导出
+	exportAiTool(&RequestApi{Method: "GET", AiToolName: "root"})
+	if root, ok := exportedAiTool("root"); !ok || root.Path != "/" {
+		t.Fatalf("root path tool wrong: %v", ExportedAiTools)
+	}
+}
+
+func TestExportAiToolSkipsBlankName(t *testing.T) {
+	resetAiToolStateForTest(t)
+
+	// 空白名称视为未指定，不导出
+	exportAiTool(&RequestApi{Method: "GET", BasePath: "/api", RelativePath: "blank"})
+	exportAiTool(&RequestApi{Method: "GET", BasePath: "/api", RelativePath: "blank2", AiToolName: "   "})
+
+	if got := exportedAiToolCount(); got != 0 {
+		t.Fatalf("blank tool name should not export, got %d: %v", got, ExportedAiTools)
+	}
+
+	// 名称首尾空白会被去掉
+	exportAiTool(&RequestApi{Method: "GET", BasePath: "/api", RelativePath: "trim", AiToolName: "  trimmed  "})
+	if _, ok := exportedAiTool("trimmed"); !ok {
+		t.Fatalf("tool name should be trimmed, got: %v", ExportedAiTools)
 	}
 }
 
@@ -1046,8 +1083,8 @@ func TestExportAiToolKeepsDistinctRoutesWithSameOpenApiPath(t *testing.T) {
 	resetAiToolStateForTest(t)
 
 	// gin 允许参数路由与字面花括号路由共存，但两者规范化后的 OpenAPI 路径相同
-	paramApi := &RequestApi{Method: "GET", BasePath: "/a", RelativePath: ":id", ExportAiTool: true}
-	litApi := &RequestApi{Method: "GET", BasePath: "/a", RelativePath: "{id}", ExportAiTool: true}
+	paramApi := &RequestApi{Method: "GET", BasePath: "/a", RelativePath: ":id", AiToolName: "a_id_get"}
+	litApi := &RequestApi{Method: "GET", BasePath: "/a", RelativePath: "{id}", AiToolName: "a_id_get"}
 	exportAiTool(paramApi)
 	exportAiTool(litApi)
 

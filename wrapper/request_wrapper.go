@@ -64,7 +64,7 @@ type RequestApi struct {
 	Remark         string
 	RequestObject  any
 	ResponseObject any
-	ExportAiTool   bool
+	AiToolName     string // 非空即导出为 AI 工具，值即工具名（需自行满足模型侧约束，如 ≤64 字符、[a-zA-Z0-9_-]）
 }
 
 type RequestHolder[T any, V any] struct {
@@ -79,7 +79,7 @@ type RequestHolder[T any, V any] struct {
 	NonLogin         bool
 	NotLogSQL        bool
 	EnableTracer     bool
-	ExportAiTool     bool
+	AiToolName       string // 非空即导出为 AI 工具，值即工具名
 	SlowThreshold    time.Duration
 	BizHandler       HandlerFunc[T, V]
 }
@@ -285,7 +285,7 @@ func AppendRequestApi[T any, V any](rh *RequestHolder[T, V], method string) {
 		Remark:         rh.Remark,
 		RequestObject:  new(T),
 		ResponseObject: new(V),
-		ExportAiTool:   rh.ExportAiTool,
+		AiToolName:     rh.AiToolName,
 	}
 	RequestApis = append(RequestApis, api)
 
